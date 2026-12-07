@@ -46,3 +46,8 @@ struct _lv_display_t *bsp_lvgl_init(void);
 // LVGL 尚未就绪或超时时 lock 返回 false；只有 lock 成功后才调用 unlock。
 bool bsp_lvgl_lock(int timeout_ms);
 void bsp_lvgl_unlock(void);
+
+// 可恢复的屏幕待机：暂停 LVGL 刷新和 tick 后令 LCD 休眠，唤醒时按面板时序恢复。
+// 应用负责背光与重绘。仅在成功初始化 LVGL 后从单一应用任务调用，内部持有 LVGL
+// 锁且面板命令会阻塞；出错时可重试。待机期间应用不应修改 LVGL 对象。
+esp_err_t bsp_lvgl_set_standby(bool standby);

@@ -17,6 +17,17 @@ Store reusable font files and generated font sources in `fonts/`.
 - Check Flash and internal-RAM impact before adding a font; the ESP32-C3 has no PSRAM.
 - Do not commit fonts whose license does not permit redistribution.
 
+The movement assistant uses 16 px and 24 px bitmap subsets of
+[Noto Sans CJK SC Regular, Sans2.004](https://github.com/notofonts/noto-cjk/tree/Sans2.004).
+The original font is offered under the SIL Open Font License 1.1
+([license and copyright](fonts/OFL-NotoSansCJK.txt)). The generated C sources
+live in `fonts/` and use uncompressed 4 bpp glyphs read from Flash. The inventory
+covers printable ASCII and Chinese characters found in the app's UI strings.
+
+Regenerate with `python3 tools/build_movement_fonts.py --font /path/to/NotoSansCJKsc-Regular.otf`
+and `lv_font_conv` 1.5.3 in PATH. Run `python3 tools/build_movement_fonts.py --check`
+to verify the generated glyph inventory.
+
 ## Images
 
 Store reusable source images and generated display assets in `images/`.
