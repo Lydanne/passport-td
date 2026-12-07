@@ -1,16 +1,8 @@
 idf_component_register(
-    SRCS "main.c"
-         "demo_navigation.c"
-         "ui_pixel.c"
-         "ui_pixel_math.c"
-         "demo_display.c"
-         "demo_button.c"
-         "demo_audio.c"
-         "demo_battery.c"
-         "demo_radio.c"
-         "demo_wifi.c"
-         "demo_ble.c"
-         "demo_low_power.c"
+    SRCS "movement_app.c" "movement_log.c" "movement_store.c" "movement_ui.c"
+         "../assets/fonts/movement_font_16.c" "../assets/fonts/movement_font_24.c"
     INCLUDE_DIRS "."
-    REQUIRES bsp bt esp_event esp_hw_support esp_netif esp_timer esp_wifi nvs_flash
+    PRIV_REQUIRES bsp esp_timer nvs_flash
 )
+string(TIMESTAMP movement_build_date "%Y-%m-%d")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE MOVEMENT_BUILD_DATE="${movement_build_date}")
