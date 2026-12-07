@@ -12,6 +12,12 @@
 
 ## Unreleased
 
+## v0.5.0-passport-td - 2026-12-07
+
+- Added separate hourly and daily reference counts in Settings. Both are off by default and stay on the device after saving.
+- Added a green hourly guide and daily marker to today's analysis and historical hourly distributions. The seven-day trend shows the daily reference as a green line.
+- Aligned the battery icon and percentage in a shared badge across all pages in both themes.
+
 ## v0.4.0-passport-td - 2026-12-07
 
 - Redesigned Home around today's count and the latest entry. The Record button sits in the center, with time and battery level at the top and navigation hints on a single line.
