@@ -13,15 +13,18 @@ typedef struct {
     uint8_t volume;
     uint8_t brightness;
     bool record_guard_disabled;
+    uint16_t hourly_reference;
+    uint16_t daily_reference;
 } movement_settings_t;
 
-enum { MOVEMENT_BRIGHTNESS_MIN = 20 };
+enum { MOVEMENT_BRIGHTNESS_MIN = 20, MOVEMENT_REFERENCE_MAX = 999 };
 
 #define MOVEMENT_SETTINGS_DEFAULT { .theme = MOVEMENT_THEME_PINK, .volume = 70, .brightness = 65 }
 
 typedef enum {
     MOVEMENT_SETTING_THEME, MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_BRIGHTNESS,
-    MOVEMENT_SETTING_RECORD_GUARD, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_CLEAR,
+    MOVEMENT_SETTING_RECORD_GUARD, MOVEMENT_SETTING_HOURLY_REFERENCE,
+    MOVEMENT_SETTING_DAILY_REFERENCE, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_CLEAR,
 } movement_setting_field_t;
 
 typedef struct {
@@ -34,6 +37,6 @@ typedef enum {
     MOVEMENT_SETTINGS_STAY, MOVEMENT_SETTINGS_SAVE, MOVEMENT_SETTINGS_OPEN_CLEAR,
 } movement_setting_action_t;
 
-void movement_settings_arrow(movement_settings_editor_t *editor, movement_settings_t *settings, bool up);
+void movement_settings_arrow(movement_settings_editor_t *editor, movement_settings_t *settings, bool up, bool held);
 movement_setting_action_t movement_settings_confirm(movement_settings_editor_t *editor, movement_settings_t *settings);
 void movement_settings_cancel_field(movement_settings_editor_t *editor, movement_settings_t *settings);

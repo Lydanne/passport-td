@@ -10,7 +10,7 @@ An offline fetal movement tracker for the FoloToy AI Passport, using its 240×32
 
 ![Fetal Movement Tracker screens for the home page, today's analysis, seven-day trend, hourly distribution and entry details](docs/assets/fetal-movement-preview.png)
 
-_The preview uses sample data._
+_The recordings and reference counts in the preview are examples._
 
 ### Recording and statistics
 
@@ -33,6 +33,8 @@ Hold OK on the home screen to open the options menu, then select Settings. **Use
 | Recording tone | Up raises and Down lowers volume in 10-percentage-point steps from mute to 100%. The default is 70%. This setting controls both saved and blocked recording sounds. |
 | Display brightness | Up raises and Down lowers brightness in 5-percentage-point steps from 20% to 100%. The default is 65%. Changes preview immediately. |
 | Recording protection | Up and Down switch between 1 minute and Off. The default is 1 minute. Select Off to save consecutive entries. |
+| Hourly reference | Sets the reference count for each clock hour in the hourly distribution. Off by default. |
+| Daily reference | Sets the reference count for the daily total. Off by default. |
 | Save Settings | Saves your edits and returns to the options menu with a confirmation message. |
 | Clear Records | Opens a confirmation screen showing how many entries will be deleted. If there are no entries, the device shows a message. |
 
@@ -40,18 +42,24 @@ Saved settings stay on the device across power cycles. While editing an item, ho
 
 The clear confirmation screen starts on Cancel. Press OK on Cancel to return to Settings. To delete all local movement records, press Down to select Confirm Clear, then press OK. Deletion is permanent. If the device loses power while clearing records, it resumes when it starts up again.
 
-![Options menu, settings list, recording protection editor, and clear records confirmation screen](docs/assets/fetal-movement-settings.png)
+![Options menu, settings list, daily reference editor, and clear records confirmation screen](docs/assets/fetal-movement-settings.png)
+
+### Hourly and daily reference lines
+
+In Settings, select Hourly Reference or Daily Reference and press OK to edit. Press Up or Down to adjust by 1, or hold either key to adjust by 10. Enter a count from 1 to 999, or set it to 0 to hide that guide. Press OK to confirm, then select Save Settings.
+
+Today's analysis and historical hourly distributions show the hourly reference as a green line across the hourly chart. A green marker below the daily total shows the daily reference. The seven-day trend draws a green line at the daily reference across its bars. The current settings apply to both today's and historical dates.
+
+The lines compare the counts logged on the device. NHS guidance gives no fixed number of movements per day. If movement decreases, stops, or changes from its usual pattern, contact your maternity care team immediately. [NHS guidance on fetal movements](https://www.nhs.uk/pregnancy/keeping-well/your-babys-movements/)
 
 ### Next-hour reference
 
 Today's analysis shows a reference for the next whole hour. At 14:35, for example, it shows 15:00–16:00. The device calculates the mean locally over the preceding 14 days, using dates that have entries during that hour. It shows a mean once at least three dates match. From 23:00 onward, the page shows the records already entered that day.
 
-The number describes previously logged entries. If movement decreases, stops, or changes from its usual pattern, contact your maternity care team immediately. [NHS guidance on fetal movements](https://www.nhs.uk/pregnancy/keeping-well/your-babys-movements/)
-
 ### Power saving and wake
 
 - Wi-Fi starts briefly if the device needs the time at startup, you retry phone sync, or you open backup. The time-only hotspot turns off after syncing or after 60 seconds. The backup hotspot turns off after a file transfer or after two minutes. Hold OK for about 0.5 seconds and release it to close either hotspot. Holding for 1.5 seconds closes it and takes you home. Bluetooth stays off.
-- After about 20 seconds of inactivity the backlight dims. After about 45 seconds the display turns off. The app pauses screen refresh and battery polling while the clock keeps running. The upper-right battery indicator shows `--` while the reading is unavailable and updates when a valid reading comes in.
+- After about 20 seconds of inactivity the backlight dims. After about 45 seconds the display turns off. The app pauses screen refresh and battery polling while the clock keeps running. The battery icon and percentage appear in the upper-right corner of every screen. The indicator shows `--` while the reading is unavailable and updates when a valid reading comes in.
 - Press any right-side function button to return to the previous screen. The wake press only turns the display on. Once the screen is on, press OK again to record a movement.
 - The left button controls hardware power. Hold it for about half a second to turn the device on or about two seconds to turn it off. [Hardware specifications](docs/hardware-design/specifications.md)
 
@@ -98,6 +106,8 @@ Check the Chinese labels and charts. With recording protection off, add three en
 Press Down from home for today's analysis. Press OK to check the entries and totals for today, then hold OK for about 0.5 seconds and release it to return to today's analysis. From home, press Up and choose an older date with records in the seven-day trend. Press OK twice to see its hourly distribution and entries. Verify that the selection stays on the same date when going back one page at a time. Keep holding OK from the details page for 1.5 seconds and check that it takes you directly home. Check that the next-hour reference appears only in today's analysis and disappears at 23:00.
 
 In Settings, choose an item with Up and Down. Press OK to enter editing, adjust the item with Up and Down, and check the live theme and brightness previews. Press OK again to return to the list. Test holding OK to cancel an edit, saving, and recovery after reboot. With recording protection on, save an entry on home and press OK again. Check for the protection message and the blocked tone, and verify that the count stays as it was. Set the volume to mute and check that both tones are silent. Verify you can save again at 60 seconds. Turn protection off and check consecutive saves.
+
+Set and save both reference counts, then check the guides in today's analysis, a historical hourly distribution, and the seven-day trend. Restart to check that both values are saved. Set each to 0 and check that its guide disappears. Check battery icon and percentage alignment across pages in both themes.
 
 Use test entries to check the clear flow. Choose Cancel first and verify that the entries remain, then confirm deletion. Restart and check that history is empty, the saved settings load, and you can add a new entry.
 

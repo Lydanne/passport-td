@@ -421,7 +421,7 @@ static void settings_action(key_action_t key)
 {
     movement_settings_editor_t *editor = &s_view.setting_editor;
     if (key.button != BSP_BTN_OK) {
-        movement_settings_arrow(editor, &s_view.settings, key.button == BSP_BTN_UP);
+        movement_settings_arrow(editor, &s_view.settings, key.button == BSP_BTN_UP, key.held);
         return;
     }
     if (key.held) {

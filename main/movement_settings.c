@@ -2,16 +2,16 @@
 
 enum { SETTING_COUNT = MOVEMENT_SETTING_CLEAR + 1 };
 
-static uint8_t adjust_percent(uint8_t current, uint8_t minimum, int delta)
+static int adjust_value(int current, int minimum, int maximum, int delta)
 {
     int value = current + delta;
     if (value < minimum) {
         return minimum;
     }
-    return value > 100 ? 100 : value;
+    return value > maximum ? maximum : value;
 }
 
-void movement_settings_arrow(movement_settings_editor_t *editor, movement_settings_t *settings, bool up)
+void movement_settings_arrow(movement_settings_editor_t *editor, movement_settings_t *settings, bool up, bool held)
 {
     if (!editor->editing) {
         unsigned step = up ? SETTING_COUNT - 1 : 1;
@@ -19,18 +19,28 @@ void movement_settings_arrow(movement_settings_editor_t *editor, movement_settin
         return;
     }
 
+    int direction = up ? 1 : -1;
+    int reference_step = held ? 10 : 1;
     switch (editor->field) {
     case MOVEMENT_SETTING_THEME:
         settings->theme = settings->theme == MOVEMENT_THEME_DARK ? MOVEMENT_THEME_PINK : MOVEMENT_THEME_DARK;
         break;
     case MOVEMENT_SETTING_VOLUME:
-        settings->volume = adjust_percent(settings->volume, 0, up ? 10 : -10);
+        settings->volume = adjust_value(settings->volume, 0, 100, direction * 10);
         break;
     case MOVEMENT_SETTING_BRIGHTNESS:
-        settings->brightness = adjust_percent(settings->brightness, MOVEMENT_BRIGHTNESS_MIN, up ? 5 : -5);
+        settings->brightness = adjust_value(settings->brightness, MOVEMENT_BRIGHTNESS_MIN, 100, direction * 5);
         break;
     case MOVEMENT_SETTING_RECORD_GUARD:
         settings->record_guard_disabled = !settings->record_guard_disabled;
+        break;
+    case MOVEMENT_SETTING_HOURLY_REFERENCE:
+        settings->hourly_reference = adjust_value(settings->hourly_reference, 0, MOVEMENT_REFERENCE_MAX,
+                                                  direction * reference_step);
+        break;
+    case MOVEMENT_SETTING_DAILY_REFERENCE:
+        settings->daily_reference = adjust_value(settings->daily_reference, 0, MOVEMENT_REFERENCE_MAX,
+                                                 direction * reference_step);
         break;
     case MOVEMENT_SETTING_SAVE:
     case MOVEMENT_SETTING_CLEAR:

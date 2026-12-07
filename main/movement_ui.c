@@ -17,27 +17,30 @@ LV_FONT_DECLARE(movement_font_24);
 #define PAPER (s_palette->paper)
 #define SHEET (s_palette->sheet)
 #define GRID (s_palette->grid)
+#define REFERENCE_LINE (s_palette->reference_line)
 
 typedef struct {
-    uint32_t ink, muted, accent, bar_muted, rose, paper, sheet, grid;
+    uint32_t ink, muted, accent, bar_muted, rose, paper, sheet, grid, reference_line;
 } movement_palette_t;
 
 static const movement_palette_t pink_palette = {
     .ink = 0x382334, .muted = 0x715664, .accent = 0xA23858, .bar_muted = 0xC9778C,
     .rose = 0xF8E1E4, .paper = 0xFFF6F1, .sheet = 0xFFFDFC, .grid = 0xEBD5D9,
+    .reference_line = 0x2E7458,
 };
 
 static const movement_palette_t dark_palette = {
     .ink = 0xFFF2F7, .muted = 0xC6ABB9, .accent = 0xFF9FBE, .bar_muted = 0xC46F93,
     .rose = 0x422735, .paper = 0x18121A, .sheet = 0x29202B, .grid = 0x513949,
+    .reference_line = 0x8BD7AD,
 };
 
 static const movement_palette_t *s_palette = &pink_palette;
 
 static lv_obj_t *s_background;
 static lv_obj_t *s_foreground;
-// The daily chart can show one bar per hour plus the header, cards and axis.
-static lv_obj_t *s_boxes[MOVEMENT_HOURS_PER_DAY + 4];
+// A full day can show 24 bars, plus the header, chart guides and cards.
+static lv_obj_t *s_boxes[MOVEMENT_HOURS_PER_DAY + 14];
 static lv_obj_t *s_labels[24];
 static unsigned s_box_count, s_label_count;
 static movement_page_t s_last_page = (movement_page_t)-1;
@@ -115,15 +118,6 @@ static void label(int x, int y, int width, lv_text_align_t alignment, const lv_f
 #define CENTER(x, y, w, color, ...) label(x, y, w, LV_TEXT_ALIGN_CENTER, &movement_font_16, color, __VA_ARGS__)
 #define RIGHT(x, y, w, color, ...) label(x, y, w, LV_TEXT_ALIGN_RIGHT, &movement_font_16, color, __VA_ARGS__)
 
-static void heading(const char *title, int battery)
-{
-    box(18, 22, 20, 3, 1, ACCENT);
-    label(18, 30, 204, LV_TEXT_ALIGN_LEFT, &movement_font_24, INK, "%s", title);
-    if (battery >= 0) {
-        RIGHT(168, 23, 54, MUTED, "%d%%", battery);
-    }
-}
-
 static void bottom_hint(int y, const char *hint, uint32_t color)
 {
     enum { width = 204 };
@@ -190,6 +184,51 @@ static const char *status(const movement_view_t *view)
     return NULL;
 }
 
+static void draw_battery(int battery)
+{
+    enum {
+        badge_x = 145, badge_y = 15, badge_width = 79, badge_height = 28,
+        body_width = 16, body_height = 10, tip_width = 2, tip_height = 4, gap = 6,
+    };
+    const bool available = battery >= 0 && battery <= 100;
+    char readout[sizeof("100%")] = "--";
+    if (available) {
+        snprintf(readout, sizeof(readout), "%d%%", battery);
+    }
+
+    const lv_font_t *font = &movement_font_16;
+    lv_point_t text_size;
+    lv_text_get_size(&text_size, readout, font, 0, 0, INT32_MAX, LV_TEXT_FLAG_NONE);
+    const int icon_width = body_width + tip_width;
+    const int icon_x = badge_x + (badge_width - icon_width - gap - text_size.x + 1) / 2;
+    const int icon_y = badge_y + (badge_height - body_height) / 2;
+
+    // Center the visible glyphs. The digits and percent sign share vertical metrics.
+    lv_font_glyph_dsc_t glyph = {0};
+    lv_font_get_glyph_dsc(font, &glyph, available ? '0' : '-', 0);
+    const int ink_top = font->line_height - font->base_line - glyph.box_h - glyph.ofs_y;
+    const int text_y = badge_y + (badge_height - glyph.box_h) / 2 - ink_top;
+
+    box(badge_x, badge_y, badge_width, badge_height, badge_height / 2, SHEET);
+    box(icon_x, icon_y, body_width, body_height, 2, MUTED);
+    box(icon_x + body_width, icon_y + (body_height - tip_height) / 2,
+        tip_width, tip_height, 1, MUTED);
+    box(icon_x + 1, icon_y + 1, body_width - 2, body_height - 2, 1, SHEET);
+    if (available && battery > 0) {
+        const int fill_width = (battery * (body_width - 4) + 99) / 100;
+        box(icon_x + 2, icon_y + 2, fill_width, body_height - 4, 1, ACCENT);
+    }
+    label(icon_x + icon_width + gap, text_y, text_size.x, LV_TEXT_ALIGN_LEFT, font,
+          available ? INK : MUTED, "%s", readout);
+}
+
+static void heading(const char *title, int battery)
+{
+    box(18, 22, 20, 3, 1, ACCENT);
+    label(18, 30, 119, LV_TEXT_ALIGN_LEFT, &movement_font_24, INK, "%s", title);
+    draw_battery(battery);
+}
+
 static void home_heading(const movement_view_t *view)
 {
     if (view->clock_ready) {
@@ -201,18 +240,7 @@ static void home_heading(const movement_view_t *view)
         LEFT(16, 19, 124, ACCENT, "设备时间待确认");
     }
 
-    box(145, 15, 79, 28, 14, SHEET);
-    box(152, 25, 16, 9, 2, MUTED);
-    box(168, 28, 2, 3, 1, MUTED);
-    box(153, 26, 14, 7, 1, SHEET);
-    if (view->battery >= 0) {
-        if (view->battery > 0) {
-            box(154, 27, (view->battery * 12 + 99) / 100, 5, 1, ACCENT);
-        }
-        RIGHT(173, 17, 44, INK, "%d%%", view->battery);
-    } else {
-        RIGHT(173, 17, 44, MUTED, "--");
-    }
+    draw_battery(view->battery);
 }
 
 static void home_button_frame(int x, int y, int width)
@@ -304,8 +332,25 @@ static void draw_home(const movement_view_t *view)
     }
 }
 
+static int count_height(unsigned count, unsigned scale, int plot_height)
+{
+    return count ? 1 + (int)(count * (plot_height - 1) / scale) : 0;
+}
+
+static void reference_legend(const char *unit, unsigned count)
+{
+    char text[32];
+    snprintf(text, sizeof(text), "%s %u 次", unit, count);
+    lv_point_t size;
+    lv_text_get_size(&size, text, &movement_font_16, 0, 0, INT32_MAX, LV_TEXT_FLAG_NONE);
+    int x = 222 - size.x;
+    box(x - 13, 69, 8, 1, 0, REFERENCE_LINE);
+    LEFT(x, 59, size.x, MUTED, "%s", text);
+}
+
 static void draw_week(const movement_view_t *view)
 {
+    enum { chart_bottom = 230, chart_height = 65 };
     heading("七日趋势", view->battery);
     if (view->selected_day < 0) {
         LEFT(18, 59, 204, MUTED, "暂无记录");
@@ -320,23 +365,34 @@ static void draw_week(const movement_view_t *view)
     LEFT(26, 113, 190, INK, "日均 %u.%u / 有记录 %u 天",
          mean_tenths / 10, mean_tenths % 10, view->week.recorded_days);
 
-    unsigned peak = 0;
+    unsigned reference = view->store_ready ? view->settings.daily_reference : 0;
+    unsigned scale = reference;
     for (int i = 0; i < MOVEMENT_WEEK_DAYS; ++i) {
-        if (view->week.counts[i] > peak) {
-            peak = view->week.counts[i];
+        if (view->week.counts[i] > scale) {
+            scale = view->week.counts[i];
         }
     }
-    box(18, 230, 204, 1, 0, GRID);
+    int reference_y = chart_bottom - count_height(reference, scale, chart_height);
+    box(18, chart_bottom, 204, 1, 0, GRID);
+    if (reference) {
+        reference_legend("每日", reference);
+        box(18, reference_y, 204, 1, 0, REFERENCE_LINE);
+    }
     for (int i = 0; i < MOVEMENT_WEEK_DAYS; ++i) {
         int x = 18 + 29 * i;
         int day = start + i;
         bool selected = day == view->selected_day;
         unsigned count = view->week.counts[i];
-        int height = count > 0 ? 3 + (int)(count * 62 / peak) : 0;
+        int height = count_height(count, scale, chart_height);
         if (height) {
-            box(x + 5, 230 - height, 19, height, 3, selected ? ACCENT : BAR_MUTED);
+            box(x + 5, chart_bottom - height, 19, height, 3, selected ? ACCENT : BAR_MUTED);
         }
-        label(x, 215 - height, 29, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_12,
+        int count_y = 215 - height;
+        int line_height = lv_font_montserrat_12.line_height;
+        if (reference && reference_y >= count_y && reference_y < count_y + line_height) {
+            count_y = reference_y - line_height - 1;
+        }
+        label(x, count_y, 29, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_12,
               selected ? ACCENT : INK, day < 0 ? "-" : "%u", count);
         if (day >= 0) {
             if (selected) {
@@ -360,10 +416,27 @@ static void first_and_last(const movement_day_stats_t *day, int y)
     RIGHT(126, y + 19, 88, INK, "%02d:%02d:%02d", last.hour, last.minute, last.second);
 }
 
-static void draw_day_chart(const movement_day_stats_t *day, bool compact)
+static void daily_meter(unsigned total, unsigned reference)
 {
-    enum { chart_x = 23, chart_top = 134, hour_spacing = 8, bar_width = 6, card_top = 83 };
-    int chart_bottom = compact ? 174 : 202;
+    enum { x = 148, y = 138, width = 65 };
+    unsigned scale = total > reference ? total : reference;
+    int marker = (width - 1) * reference / scale;
+    LEFT(26, 129, 117, MUTED, "每日参考 %u 次", reference);
+    box(x, y, width, 3, 1, GRID);
+    if (total) {
+        int fill_width = 1 + (width - 1) * total / scale;
+        box(x, y, fill_width, 3, 1, BAR_MUTED);
+    }
+    box(x + marker, y - 2, 1, 7, 0, REFERENCE_LINE);
+}
+
+static void draw_day_chart(const movement_day_stats_t *day, bool compact,
+                           unsigned hourly_reference, unsigned daily_reference)
+{
+    enum { chart_x = 23, hour_spacing = 8, bar_width = 6, card_top = 83 };
+    int extra = daily_reference ? 20 : 0;
+    int chart_top = 134 + extra;
+    int chart_bottom = (compact ? 174 : 202) + extra;
     unsigned peak = 0;
     int peak_hour = 0;
     for (int hour = 0; hour < MOVEMENT_HOURS_PER_DAY; ++hour) {
@@ -375,15 +448,27 @@ static void draw_day_chart(const movement_day_stats_t *day, bool compact)
     box(16, card_top, 208, chart_bottom + 21 - card_top, 10, SHEET);
     LEFT(26, 86, 93, MUTED, "当日记录");
     label(26, 102, 99, LV_TEXT_ALIGN_LEFT, &movement_font_24, INK, "%u 次", day->total);
-    RIGHT(111, 86, 103, MUTED, "峰值 %u 次", peak);
-    label(111, 102, 103, LV_TEXT_ALIGN_RIGHT, &movement_font_24, ACCENT, "%02d:00", peak_hour);
+    if (peak) {
+        RIGHT(111, 86, 103, MUTED, "峰值 %u 次", peak);
+        label(111, 102, 103, LV_TEXT_ALIGN_RIGHT, &movement_font_24, ACCENT, "%02d:00", peak_hour);
+    }
+    if (daily_reference) {
+        daily_meter(day->total, daily_reference);
+    }
 
-    box(chart_x, chart_bottom, MOVEMENT_HOURS_PER_DAY * hour_spacing, 1, 0, GRID);
+    int chart_width = MOVEMENT_HOURS_PER_DAY * hour_spacing;
+    unsigned scale = peak > hourly_reference ? peak : hourly_reference;
+    box(chart_x, chart_bottom, chart_width, 1, 0, GRID);
+    if (hourly_reference) {
+        reference_legend("每小时", hourly_reference);
+        int height = count_height(hourly_reference, scale, chart_bottom - chart_top);
+        box(chart_x, chart_bottom - height, chart_width, 1, 0, REFERENCE_LINE);
+    }
     for (int hour = 0; hour < MOVEMENT_HOURS_PER_DAY; ++hour) {
         int x = chart_x + hour * hour_spacing;
         unsigned count = day->hours[hour];
         if (count) {
-            int height = 2 + (int)(count * (chart_bottom - chart_top - 2) / peak);
+            int height = count_height(count, scale, chart_bottom - chart_top);
             box(x, chart_bottom - height, bar_width, height, 1,
                 hour == peak_hour ? ACCENT : BAR_MUTED);
         }
@@ -392,21 +477,23 @@ static void draw_day_chart(const movement_day_stats_t *day, bool compact)
                   MUTED, "%02d", hour);
         }
     }
-    first_and_last(day, chart_bottom + 24);
+    if (day->total) {
+        first_and_last(day, chart_bottom + (daily_reference ? 20 : 24));
+    }
 }
 
-static void draw_hour_reference(const movement_hour_reference_t *reference)
+static void draw_hour_reference(const movement_hour_reference_t *reference, int y)
 {
-    box(16, 239, 208, 39, 8, ROSE);
-    LEFT(26, 239, 94, ACCENT, "下小时参考");
-    RIGHT(120, 239, 94, MUTED, "%02u:00-%02u:00", reference->hour, reference->hour + 1);
+    box(16, y, 208, 39, 8, ROSE);
+    LEFT(26, y, 94, ACCENT, "下小时参考");
+    RIGHT(120, y, 94, MUTED, "%02u:00-%02u:00", reference->hour, reference->hour + 1);
     if (reference->recorded_days < MOVEMENT_REFERENCE_MIN_DAYS) {
-        LEFT(26, 258, 188, MUTED, "同段记录不足 %u/%u 天",
+        LEFT(26, y + 19, 188, MUTED, "同段记录不足 %u/%u 天",
              reference->recorded_days, (unsigned)MOVEMENT_REFERENCE_MIN_DAYS);
     } else {
-        LEFT(26, 258, 117, INK, "日均 %u.%u 次",
+        LEFT(26, y + 19, 117, INK, "日均 %u.%u 次",
              reference->mean_tenths / 10, reference->mean_tenths % 10);
-        RIGHT(140, 258, 74, MUTED, "样本 %u 天", reference->recorded_days);
+        RIGHT(140, y + 19, 74, MUTED, "样本 %u 天", reference->recorded_days);
     }
 }
 
@@ -422,14 +509,17 @@ static void draw_distribution(const movement_view_t *view)
     }
     date_line(view->selected_day);
     bool show_reference = today && view->store_ready && view->hour_reference.hour < MOVEMENT_HOURS_PER_DAY;
-    if (view->day.total) {
-        draw_day_chart(&view->day, show_reference);
+    unsigned hourly_reference = view->store_ready ? view->settings.hourly_reference : 0;
+    unsigned daily_reference = view->store_ready ? view->settings.daily_reference : 0;
+    if (view->day.total || hourly_reference || daily_reference) {
+        draw_day_chart(&view->day, show_reference, hourly_reference, daily_reference);
     } else {
         box(16, 83, 208, 112, 10, SHEET);
         CENTER(24, 127, 192, MUTED, view->store_ready ? "当天暂无记录" : "存储异常，请重启");
     }
+    bool extended = show_reference && daily_reference;
     if (show_reference) {
-        draw_hour_reference(&view->hour_reference);
+        draw_hour_reference(&view->hour_reference, extended ? 254 : 239);
     }
     const char *hint = NULL;
     if (!today) {
@@ -437,7 +527,7 @@ static void draw_distribution(const movement_view_t *view)
     } else if (view->day.total) {
         hint = "中键明细";
     }
-    bottom_hint(280, hint, hint ? INK : MUTED);
+    bottom_hint(extended ? 296 : 280, hint, hint ? INK : MUTED);
 }
 
 static void draw_backup(const movement_view_t *view)
@@ -544,17 +634,29 @@ static void draw_menu(const movement_view_t *view)
 
 static void draw_settings(const movement_view_t *view)
 {
-    static const char *const names[] = {"主题", "记录提示音", "屏幕亮度", "防误记录"};
-    enum { row_top = 73, row_step = 32, row_height = 28 };
+    static const char *const names[] = {
+        [MOVEMENT_SETTING_THEME] = "主题",
+        [MOVEMENT_SETTING_VOLUME] = "记录提示音",
+        [MOVEMENT_SETTING_BRIGHTNESS] = "屏幕亮度",
+        [MOVEMENT_SETTING_RECORD_GUARD] = "防误记录",
+        [MOVEMENT_SETTING_HOURLY_REFERENCE] = "每小时参考",
+        [MOVEMENT_SETTING_DAILY_REFERENCE] = "每日参考",
+    };
+    enum { row_top = 68, row_step = 25, row_height = 23 };
     const movement_settings_editor_t *editor = &view->setting_editor;
     char volume[5], brightness[5];
+    char hourly[sizeof("65535 次")], daily[sizeof("65535 次")];
     snprintf(volume, sizeof(volume), "%u%%", (unsigned)view->settings.volume);
     snprintf(brightness, sizeof(brightness), "%u%%", (unsigned)view->settings.brightness);
+    snprintf(hourly, sizeof(hourly), "%u 次", (unsigned)view->settings.hourly_reference);
+    snprintf(daily, sizeof(daily), "%u 次", (unsigned)view->settings.daily_reference);
     const char *values[] = {
-        view->settings.theme == MOVEMENT_THEME_DARK ? "暗黑" : "粉亮",
-        view->settings.volume ? volume : "静音",
-        brightness,
-        view->settings.record_guard_disabled ? "关闭" : "1 分钟",
+        [MOVEMENT_SETTING_THEME] = view->settings.theme == MOVEMENT_THEME_DARK ? "暗黑" : "粉亮",
+        [MOVEMENT_SETTING_VOLUME] = view->settings.volume ? volume : "静音",
+        [MOVEMENT_SETTING_BRIGHTNESS] = brightness,
+        [MOVEMENT_SETTING_RECORD_GUARD] = view->settings.record_guard_disabled ? "关闭" : "1 分钟",
+        [MOVEMENT_SETTING_HOURLY_REFERENCE] = view->settings.hourly_reference ? hourly : "关闭",
+        [MOVEMENT_SETTING_DAILY_REFERENCE] = view->settings.daily_reference ? daily : "关闭",
     };
     heading("设置", view->battery);
     for (unsigned field = 0; field < sizeof(names) / sizeof(names[0]); ++field) {
@@ -563,24 +665,27 @@ static void draw_settings(const movement_view_t *view)
         bool editing = selected && editor->editing;
         box(16, y, 208, row_height, 8, selected ? ROSE : SHEET);
         if (editing) {
-            box(139, y + 3, 76, 22, 5, INK);
+            box(139, y + 1, 76, 21, 5, INK);
         }
-        LEFT(28, y + 4, 106, selected ? ACCENT : INK, "%s", names[field]);
-        RIGHT(144, y + 4, 65, editing ? SHEET : (selected ? ACCENT : MUTED), "%s", values[field]);
+        LEFT(28, y + 1, 106, selected ? ACCENT : INK, "%s", names[field]);
+        RIGHT(144, y + 1, 65, editing ? SHEET : (selected ? ACCENT : MUTED), "%s", values[field]);
     }
 
     int save_y = row_top + row_step * MOVEMENT_SETTING_SAVE;
     bool ready_to_save = editor->field == MOVEMENT_SETTING_SAVE;
     box(16, save_y, 208, row_height, 8, ready_to_save ? INK : SHEET);
-    CENTER(18, save_y + 4, 204, ready_to_save ? SHEET : MUTED, "保存设置");
+    CENTER(18, save_y + 1, 204, ready_to_save ? SHEET : MUTED, "保存设置");
     int clear_y = row_top + row_step * MOVEMENT_SETTING_CLEAR;
     bool ready_to_clear = editor->field == MOVEMENT_SETTING_CLEAR;
     box(16, clear_y, 208, row_height, 8, ready_to_clear ? ROSE : SHEET);
-    CENTER(18, clear_y + 4, 204, ready_to_clear ? ACCENT : MUTED, "清空记录");
+    CENTER(18, clear_y + 1, 204, ready_to_clear ? ACCENT : MUTED, "清空记录");
 
     const char *hint = editor->editing ? "上下调整 中键确认" : "上下选择 中键进入";
     if (!view->store_ready) {
         hint = "清空未完成，请重启";
+    } else if (editor->editing &&
+               (editor->field == MOVEMENT_SETTING_HOURLY_REFERENCE || editor->field == MOVEMENT_SETTING_DAILY_REFERENCE)) {
+        hint = "上下±1 长按±10 中键确认";
     } else if (ready_to_clear) {
         hint = view->notice == MOVEMENT_NOTICE_CLEARED || view->notice == MOVEMENT_NOTICE_NO_RECORD
                ? status(view) : "上下选择 中键进入";

@@ -12,9 +12,21 @@
 #define STORE_NAMESPACE "journal_v1"
 #define IMPORT_KEY "pending_import"
 #define CLEAR_KEY "pending_clear"
-#define SETTINGS_KEY "settings"
+#define LEGACY_SETTINGS_KEY "settings"
+#define SETTINGS_KEY "settings_v3"
 
-enum { SETTINGS_VERSION_LEGACY = 1, SETTINGS_VERSION = 2, SETTINGS_GUARD_DISABLED = 0x80 };
+enum { SETTINGS_VERSION_LEGACY = 1, SETTINGS_VERSION_WITH_GUARD = 2, SETTINGS_GUARD_DISABLED = 0x80 };
+
+typedef struct {
+    uint16_t hourly_reference;
+    uint16_t daily_reference;
+    uint8_t theme;
+    uint8_t volume;
+    uint8_t brightness;
+    uint8_t flags;
+} stored_settings_t;
+
+_Static_assert(sizeof(stored_settings_t) == 8, "Settings storage layout must be stable");
 
 typedef struct {
     uint32_t before;
@@ -215,36 +227,64 @@ static bool settings_valid(movement_settings_t settings)
 {
     return (settings.theme == MOVEMENT_THEME_PINK || settings.theme == MOVEMENT_THEME_DARK) &&
            settings.volume <= 100 && settings.brightness >= MOVEMENT_BRIGHTNESS_MIN &&
-           settings.brightness <= 100;
+           settings.brightness <= 100 && settings.hourly_reference <= MOVEMENT_REFERENCE_MAX &&
+           settings.daily_reference <= MOVEMENT_REFERENCE_MAX;
 }
 
-esp_err_t movement_store_get_settings(movement_settings_t *settings)
+static esp_err_t read_legacy_settings(movement_settings_t *settings)
 {
-    *settings = (movement_settings_t)MOVEMENT_SETTINGS_DEFAULT;
     uint32_t value;
-    esp_err_t error = nvs_get_u32(s_store, SETTINGS_KEY, &value);
-    if (error == ESP_ERR_NVS_NOT_FOUND) {
-        return ESP_OK;
-    }
+    esp_err_t error = nvs_get_u32(s_store, LEGACY_SETTINGS_KEY, &value);
     if (error != ESP_OK) {
         return error;
     }
     unsigned version = value >> 24;
-    if (version != SETTINGS_VERSION_LEGACY && version != SETTINGS_VERSION) {
+    if (version != SETTINGS_VERSION_LEGACY && version != SETTINGS_VERSION_WITH_GUARD) {
         return ESP_ERR_INVALID_STATE;
     }
     unsigned theme_flags = (value >> 16) & 0xff;
     bool guard_disabled = false;
-    if (version == SETTINGS_VERSION) {
+    if (version == SETTINGS_VERSION_WITH_GUARD) {
         guard_disabled = (theme_flags & SETTINGS_GUARD_DISABLED) != 0;
         theme_flags &= ~SETTINGS_GUARD_DISABLED;
     }
-    movement_settings_t decoded = {
+    *settings = (movement_settings_t){
         .theme = (movement_theme_t)theme_flags,
         .volume = (uint8_t)(value >> 8),
         .brightness = (uint8_t)value,
         .record_guard_disabled = guard_disabled,
     };
+    return ESP_OK;
+}
+
+esp_err_t movement_store_get_settings(movement_settings_t *settings)
+{
+    *settings = (movement_settings_t)MOVEMENT_SETTINGS_DEFAULT;
+    movement_settings_t decoded;
+    stored_settings_t stored;
+    size_t size = sizeof(stored);
+    esp_err_t error = nvs_get_blob(s_store, SETTINGS_KEY, &stored, &size);
+    if (error == ESP_OK) {
+        if (size != sizeof(stored) || (stored.flags & ~SETTINGS_GUARD_DISABLED)) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        decoded = (movement_settings_t){
+            .theme = (movement_theme_t)stored.theme,
+            .volume = stored.volume,
+            .brightness = stored.brightness,
+            .record_guard_disabled = (stored.flags & SETTINGS_GUARD_DISABLED) != 0,
+            .hourly_reference = stored.hourly_reference,
+            .daily_reference = stored.daily_reference,
+        };
+    } else if (error == ESP_ERR_NVS_NOT_FOUND) {
+        error = read_legacy_settings(&decoded);
+        if (error == ESP_ERR_NVS_NOT_FOUND) {
+            return ESP_OK;
+        }
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
     if (!settings_valid(decoded)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -257,11 +297,16 @@ esp_err_t movement_store_set_settings(movement_settings_t settings)
     if (!settings_valid(settings)) {
         return ESP_ERR_INVALID_ARG;
     }
-    // Commit the version and all settings together as a scalar.
-    uint32_t theme_flags = settings.theme | (settings.record_guard_disabled ? SETTINGS_GUARD_DISABLED : 0);
-    uint32_t value = (uint32_t)SETTINGS_VERSION << 24 | theme_flags << 16 |
-                     (uint32_t)settings.volume << 8 | settings.brightness;
-    esp_err_t error = nvs_set_u32(s_store, SETTINGS_KEY, value);
+    const stored_settings_t stored = {
+        .hourly_reference = settings.hourly_reference,
+        .daily_reference = settings.daily_reference,
+        .theme = settings.theme,
+        .volume = settings.volume,
+        .brightness = settings.brightness,
+        .flags = settings.record_guard_disabled ? SETTINGS_GUARD_DISABLED : 0,
+    };
+    // Store both references and the other settings in a single NVS entry.
+    esp_err_t error = nvs_set_blob(s_store, SETTINGS_KEY, &stored, sizeof(stored));
     return error == ESP_OK ? nvs_commit(s_store) : error;
 }
 

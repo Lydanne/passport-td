@@ -16,6 +16,8 @@ static uint8_t flash_clear_marker[8];
 static bool clear_marker_present, fail_write_clear_marker, fail_erase_clear_marker;
 static uint32_t flash_clock;
 static uint32_t flash_settings;
+static uint8_t flash_settings_v3[8];
+static size_t settings_v3_size;
 static bool settings_present, fail_settings_write;
 static int writes_before_failure = -1;
 static int erases_before_failure = -1;
@@ -92,14 +94,6 @@ esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
 esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 {
     assert(handle == 1);
-    if (!strcmp(key, "settings")) {
-        if (fail_settings_write) {
-            return ESP_FAIL;
-        }
-        flash_settings = value;
-        settings_present = true;
-        return ESP_OK;
-    }
     assert(!strcmp(key, "clock"));
     flash_clock = value;
     return ESP_OK;
@@ -108,6 +102,15 @@ esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t *size)
 {
     assert(handle == 1);
+    if (!strcmp(key, "settings_v3")) {
+        assert(*size == sizeof(flash_settings_v3));
+        if (!settings_v3_size) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        *size = settings_v3_size;
+        memcpy(data, flash_settings_v3, *size);
+        return ESP_OK;
+    }
     if (!strcmp(key, "pending_clear")) {
         assert(*size == sizeof(flash_clear_marker));
         if (!clear_marker_present) {
@@ -127,6 +130,15 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t 
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *data, size_t size)
 {
     assert(handle == 1);
+    if (!strcmp(key, "settings_v3")) {
+        assert(size == sizeof(flash_settings_v3));
+        if (fail_settings_write) {
+            return ESP_FAIL;
+        }
+        memcpy(flash_settings_v3, data, size);
+        settings_v3_size = size;
+        return ESP_OK;
+    }
     if (!strcmp(key, "pending_clear")) {
         assert(size == sizeof(flash_clear_marker));
         if (fail_write_clear_marker) {
@@ -289,9 +301,10 @@ static void test_settings_persistence(void)
 {
     const movement_settings_t defaults = MOVEMENT_SETTINGS_DEFAULT;
     movement_settings_t settings = {0};
-    assert(movement_store_get_settings(&settings) == ESP_OK && !settings_present);
+    assert(movement_store_get_settings(&settings) == ESP_OK && !settings_present && !settings_v3_size);
     assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
            settings.brightness == defaults.brightness && !settings.record_guard_disabled);
+    assert(!settings.hourly_reference && !settings.daily_reference);
 
     const unsigned entry_count = log.count;
     const uint32_t last_sequence = log.last_sequence;
@@ -300,44 +313,64 @@ static void test_settings_persistence(void)
     assert(reboot() == ESP_OK && log.count == entry_count && log.last_sequence == last_sequence);
     assert(movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 79 && settings.brightness == 42);
-    assert(!settings.record_guard_disabled);
+    assert(!settings.record_guard_disabled && !settings.hourly_reference && !settings.daily_reference);
+
+    flash_settings = UINT32_C(0x00014f2a); // Unknown version.
+    assert(movement_store_get_settings(&settings) == ESP_ERR_INVALID_STATE);
+    assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
+           settings.brightness == defaults.brightness && !settings.record_guard_disabled);
+
+    flash_settings = UINT32_C(0x02815a2d); // Version 2: dark, 90% volume, 45% brightness, guard off.
+    assert(reboot() == ESP_OK && log.count == entry_count);
+    assert(movement_store_get_settings(&settings) == ESP_OK);
+    assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 90 && settings.brightness == 45);
+    assert(settings.record_guard_disabled && !settings.hourly_reference && !settings.daily_reference);
 
     movement_settings_t saved = {
         .theme = MOVEMENT_THEME_DARK, .brightness = MOVEMENT_BRIGHTNESS_MIN, .record_guard_disabled = true,
+        .hourly_reference = 7, .daily_reference = MOVEMENT_REFERENCE_MAX,
     };
-    assert(movement_store_set_settings(saved) == ESP_OK && settings_present);
+    assert(movement_store_set_settings(saved) == ESP_OK && settings_v3_size == sizeof(flash_settings_v3));
+    assert(flash_settings == UINT32_C(0x02815a2d));
     assert(reboot() == ESP_OK && log.count == entry_count && log.last_sequence == last_sequence);
     assert(movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 0 &&
            settings.brightness == MOVEMENT_BRIGHTNESS_MIN && settings.record_guard_disabled);
+    assert(settings.hourly_reference == saved.hourly_reference && settings.daily_reference == saved.daily_reference);
     uint32_t clock;
     assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
 
-    uint32_t original = flash_settings;
+    uint8_t original[sizeof(flash_settings_v3)];
+    memcpy(original, flash_settings_v3, sizeof(original));
     assert(movement_store_set_settings((movement_settings_t){.volume = 101, .brightness = 65}) == ESP_ERR_INVALID_ARG);
     assert(movement_store_set_settings((movement_settings_t){.theme = MOVEMENT_THEME_DARK, .volume = 60}) == ESP_ERR_INVALID_ARG);
     assert(movement_store_set_settings((movement_settings_t){.theme = (movement_theme_t)2, .volume = 60, .brightness = 65}) == ESP_ERR_INVALID_ARG);
-    assert(flash_settings == original);
+    assert(movement_store_set_settings((movement_settings_t){.brightness = 65, .hourly_reference = MOVEMENT_REFERENCE_MAX + 1}) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){.brightness = 65, .daily_reference = MOVEMENT_REFERENCE_MAX + 1}) == ESP_ERR_INVALID_ARG);
+    assert(!memcmp(flash_settings_v3, original, sizeof(original)));
 
     fail_settings_write = true;
-    assert(movement_store_set_settings(defaults) == ESP_FAIL && flash_settings == original);
+    assert(movement_store_set_settings(defaults) == ESP_FAIL);
+    assert(!memcmp(flash_settings_v3, original, sizeof(original)));
     fail_settings_write = false;
 
-    flash_settings = original & UINT32_C(0x00ffffff);
+    --settings_v3_size;
     assert(reboot() == ESP_OK && log.count == entry_count);
     assert(movement_store_get_settings(&settings) == ESP_ERR_INVALID_STATE);
     assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
            settings.brightness == defaults.brightness && !settings.record_guard_disabled);
+    assert(!settings.hourly_reference && !settings.daily_reference);
     assert(movement_store_set_settings((movement_settings_t){.volume = 100, .brightness = 100}) == ESP_OK);
     assert(reboot() == ESP_OK && movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 100 && settings.brightness == 100);
-    assert(!settings.record_guard_disabled);
+    assert(!settings.record_guard_disabled && !settings.hourly_reference && !settings.daily_reference);
 }
 
 static void test_clear_records(void)
 {
     const movement_settings_t saved = {
         .theme = MOVEMENT_THEME_DARK, .volume = 40, .brightness = 35, .record_guard_disabled = true,
+        .hourly_reference = 4, .daily_reference = 30,
     };
     assert(movement_store_set_settings(saved) == ESP_OK);
     assert(log.count == MOVEMENT_CAPACITY && log.last_sequence > MOVEMENT_CAPACITY);
@@ -389,6 +422,7 @@ static void test_clear_records(void)
     assert(movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == saved.theme && settings.volume == saved.volume && settings.brightness == saved.brightness);
     assert(settings.record_guard_disabled);
+    assert(settings.hourly_reference == saved.hourly_reference && settings.daily_reference == saved.daily_reference);
     assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
     const uint32_t imported[] = {17, 29};
     assert(movement_store_import(&log, imported, 2) == ESP_OK);
