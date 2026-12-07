@@ -12,6 +12,12 @@
 
 ## Unreleased
 
+## v0.4.0-passport-td - 2026-12-07
+
+- Redesigned Home around today's count and the latest entry. The Record button sits in the center, with time and battery level at the top and navigation hints on a single line.
+- Added a countdown on Home while recording protection is active. A blocked press plays two short descending notes. The recording volume controls both the saved and blocked sounds.
+- The battery indicator shows `--` while the reading is unavailable. The app keeps polling after a startup timeout and updates the indicator when a valid reading arrives.
+
 ## v0.3.0-passport-td - 2026-12-07
 
 - Added recording protection, enabled by default. Home screen entries must be at least 60 seconds apart. Turn protection off in Settings to record consecutive entries.
