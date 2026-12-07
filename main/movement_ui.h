@@ -40,6 +40,7 @@ typedef struct {
     bool store_ready, buttons_ready, clock_ready, has_latest;
     int battery;
     uint32_t now, latest;
+    unsigned record_wait_seconds;
     int selected_day, week_end;
     unsigned history_offset, history_count;
     uint32_t history[MOVEMENT_HISTORY_ROWS];

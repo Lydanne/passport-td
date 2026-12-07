@@ -109,24 +109,33 @@ static void test_next_hour_reference(void)
 
 static void test_record_guard_window(void)
 {
+    const int64_t guard_us = (int64_t)MOVEMENT_RECORD_GUARD_SECONDS * 1000000;
+    assert(movement_record_wait_elapsed(-1) == MOVEMENT_RECORD_GUARD_SECONDS);
+    assert(movement_record_wait_elapsed(0) == MOVEMENT_RECORD_GUARD_SECONDS);
+    assert(movement_record_wait_elapsed(999999) == MOVEMENT_RECORD_GUARD_SECONDS);
+    assert(movement_record_wait_elapsed(1000000) == MOVEMENT_RECORD_GUARD_SECONDS - 1);
+    assert(movement_record_wait_elapsed(guard_us - 1) == 1);
+    assert(movement_record_wait_elapsed(guard_us) == 0);
+
     movement_log_t log = {0};
     const uint32_t midnight = date(2026, 12, 8, 0, 0, 0);
-    assert(!movement_log_has_recent_record(&log, midnight));
+    assert(movement_log_record_wait(&log, midnight) == 0);
     assert(movement_log_append(&log, midnight + 30));
     assert(movement_log_append(&log, midnight - MOVEMENT_RECORD_GUARD_SECONDS));
-    assert(!movement_log_has_recent_record(&log, midnight));
+    assert(movement_log_record_wait(&log, midnight) == 0);
 
     assert(movement_log_append(&log, midnight - MOVEMENT_RECORD_GUARD_SECONDS + 1));
     assert(movement_log_append(&log, midnight - MOVEMENT_DAY));
-    assert(movement_log_has_recent_record(&log, midnight));
-    assert(!movement_log_has_recent_record(&log, midnight + 1));
+    assert(movement_log_record_wait(&log, midnight) == 1);
+    assert(movement_log_record_wait(&log, midnight + 1) == 0);
     assert(movement_log_undo(&log) && movement_log_undo(&log));
-    assert(!movement_log_has_recent_record(&log, midnight));
+    assert(movement_log_record_wait(&log, midnight) == 0);
 
     assert(movement_log_append(&log, midnight));
-    assert(movement_log_has_recent_record(&log, midnight));
-    assert(movement_log_has_recent_record(&log, midnight + MOVEMENT_RECORD_GUARD_SECONDS));
-    assert(!movement_log_has_recent_record(&log, midnight + MOVEMENT_RECORD_GUARD_SECONDS + 30));
+    assert(movement_log_record_wait(&log, midnight) == MOVEMENT_RECORD_GUARD_SECONDS);
+    assert(movement_log_record_wait(&log, midnight + 5) == MOVEMENT_RECORD_GUARD_SECONDS - 5);
+    assert(movement_log_record_wait(&log, midnight + MOVEMENT_RECORD_GUARD_SECONDS) == 30);
+    assert(movement_log_record_wait(&log, midnight + MOVEMENT_RECORD_GUARD_SECONDS + 30) == 0);
 }
 
 static void test_capacity_and_restart(void)

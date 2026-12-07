@@ -237,6 +237,7 @@ int bsp_battery_soc(void) {
     if (cw_read(CW_REG_SOC_H, b, 2) != 0) return -1;
     int soc = b[0];                       // 高字节即整数百分比
     if (soc > 100) return -1;             // 芯片未就绪时可能读到 0xFF
+    if (!s_ready && bsp_battery_mv() < CW_MV_MIN_PLAUSIBLE) return -1;
     return soc;
 }
 

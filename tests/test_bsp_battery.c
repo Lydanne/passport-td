@@ -286,6 +286,7 @@ static void test_cold_start_guard(void)
     cold_zero_polls = 1000;
     assert(bsp_battery_init() == ESP_ERR_TIMEOUT);
     assert(soc_polls == 50 && delay_ms == 5000 && removes == 0 && s_dev);
+    assert(bsp_battery_soc() == -1);
     cold_zero_polls = 0;
     /* 自愈：假读数消失后运行期读数立即恢复，重试 init 只重跑等待段 */
     assert(bsp_battery_soc() == 62 && bsp_battery_mv() == 4000);

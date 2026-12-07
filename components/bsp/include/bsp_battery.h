@@ -13,7 +13,7 @@ esp_err_t bsp_battery_init(void);
 // sleep 前的终端操作；芯片未初始化时视为无需处理并返回成功。
 esp_err_t bsp_battery_sleep(void);
 
-// 剩余电量百分比 0..100;读失败返回 -1。
+// 剩余电量百分比 0..100;未就绪或读失败返回 -1。
 int bsp_battery_soc(void);
 
 // 电池电压 mV;读失败返回 -1。

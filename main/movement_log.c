@@ -163,15 +163,28 @@ bool movement_log_latest(const movement_log_t *log, uint32_t *stamp)
     return true;
 }
 
-bool movement_log_has_recent_record(const movement_log_t *log, uint32_t now)
+unsigned movement_record_wait_elapsed(int64_t elapsed_us)
 {
+    if (elapsed_us <= 0) {
+        return MOVEMENT_RECORD_GUARD_SECONDS;
+    }
+    int64_t seconds = elapsed_us / INT64_C(1000000);
+    return seconds < MOVEMENT_RECORD_GUARD_SECONDS ? MOVEMENT_RECORD_GUARD_SECONDS - (unsigned)seconds : 0;
+}
+
+unsigned movement_log_record_wait(const movement_log_t *log, uint32_t now)
+{
+    unsigned wait = 0;
     for (unsigned i = 0; i < log->count; ++i) {
         uint32_t stamp = newest_first(log, i);
         if (stamp <= now && now - stamp < MOVEMENT_RECORD_GUARD_SECONDS) {
-            return true;
+            unsigned remaining = MOVEMENT_RECORD_GUARD_SECONDS - (now - stamp);
+            if (remaining > wait) {
+                wait = remaining;
+            }
         }
     }
-    return false;
+    return wait;
 }
 
 movement_home_stats_t movement_home_stats(const movement_log_t *log, uint32_t now)

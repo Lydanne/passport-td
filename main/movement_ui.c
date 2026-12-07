@@ -167,13 +167,6 @@ static void date_line(int day)
     LEFT(18, 59, 204, MUTED, "%04d-%02d-%02d", date.year, date.month, date.day);
 }
 
-static void count_text(int x, int y, unsigned value, bool available)
-{
-    label(x, y, 130, LV_TEXT_ALIGN_LEFT, &lv_font_montserrat_48, INK,
-          available ? "%u" : "-", value);
-    LEFT(x + 141, y + 24, 46, MUTED, "次");
-}
-
 static const char *status(const movement_view_t *view)
 {
     if (!view->buttons_ready) {
@@ -197,44 +190,118 @@ static const char *status(const movement_view_t *view)
     return NULL;
 }
 
-static void draw_home(const movement_view_t *view)
+static void home_heading(const movement_view_t *view)
 {
-    heading("胎动助手", view->battery);
     if (view->clock_ready) {
         movement_date_t date = movement_date_decode(view->now);
-        LEFT(18, 59, 204, MUTED, "%04d-%02d-%02d  %02d:%02d",
-             date.year, date.month, date.day, date.hour, date.minute);
+        label(16, 12, 124, LV_TEXT_ALIGN_LEFT, &movement_font_24, INK,
+              "%02d:%02d", date.hour, date.minute);
+        LEFT(16, 46, 120, MUTED, "%04d-%02d-%02d", date.year, date.month, date.day);
     } else {
-        LEFT(18, 59, 204, ACCENT, "设备时间待确认");
-    }
-    box(16, 85, 208, 105, 12, ROSE);
-    LEFT(28, 93, 184, ACCENT, "今日记录");
-    count_text(28, 110, view->home.today, view->clock_ready && view->store_ready);
-    const char *notice = status(view);
-    if (notice) {
-        LEFT(28, 164, 184, ACCENT, "%s", notice);
-    } else if (view->has_latest) {
-        movement_date_t latest = movement_date_decode(view->latest);
-        LEFT(28, 164, 184, MUTED, "最近 %02d-%02d %02d:%02d:%02d",
-             latest.month, latest.day, latest.hour, latest.minute, latest.second);
-    } else {
-        LEFT(28, 164, 184, MUTED, "仅存在本机");
+        LEFT(16, 19, 124, ACCENT, "设备时间待确认");
     }
 
-    box(16, 199, 100, 43, 8, SHEET);
-    box(124, 199, 100, 43, 8, SHEET);
-    LEFT(24, 199, 88, MUTED, "近60分钟");
-    LEFT(132, 199, 88, MUTED, "昨日");
-    if (view->clock_ready && view->store_ready) {
-        LEFT(24, 219, 88, INK, "%u 次", view->home.recent_hour);
-        LEFT(132, 219, 88, INK, "%u 次", view->home.yesterday);
+    box(145, 15, 79, 28, 14, SHEET);
+    box(152, 25, 16, 9, 2, MUTED);
+    box(168, 28, 2, 3, 1, MUTED);
+    box(153, 26, 14, 7, 1, SHEET);
+    if (view->battery >= 0) {
+        if (view->battery > 0) {
+            box(154, 27, (view->battery * 12 + 99) / 100, 5, 1, ACCENT);
+        }
+        RIGHT(173, 17, 44, INK, "%d%%", view->battery);
     } else {
-        LEFT(24, 219, 88, INK, "-");
-        LEFT(132, 219, 88, INK, "-");
+        RIGHT(173, 17, 44, MUTED, "--");
     }
-    action(view->clock_ready ? "中键记录  长按菜单" : "中键校时  长按上键同步",
-           view->store_ready, false);
-    CENTER(18, 293, 204, MUTED, "上键趋势  下键今日");
+}
+
+static void home_button_frame(int x, int y, int width)
+{
+    box(x, y, width, 38, 10, GRID);
+    box(x + 1, y + 1, width - 2, 36, 9, SHEET);
+}
+
+static void home_clock_setup(void)
+{
+    box(16, 76, 208, 123, 14, ROSE);
+    label(30, 102, 180, LV_TEXT_ALIGN_LEFT, &movement_font_24, INK, "校准时间");
+    LEFT(30, 145, 180, MUTED, "校时后可记录");
+    home_button_frame(16, 221, 208);
+    LEFT(67, 230, 68, INK, "手动校时");
+    RIGHT(139, 230, 34, MUTED, "中键");
+    box(16, 270, 208, 35, 10, SHEET);
+    CENTER(16, 276, 208, INK, "长按上键 手机校时");
+}
+
+static void home_latest(const movement_view_t *view, bool counts_ready)
+{
+    const char *notice = status(view);
+    if (counts_ready && view->buttons_ready && view->has_latest &&
+        (!notice || view->notice == MOVEMENT_NOTICE_SAVED)) {
+        LEFT(28, 158, 66, notice ? ACCENT : MUTED, "%s", notice ? notice : "最近一笔");
+        movement_date_t latest = movement_date_decode(view->latest);
+        if (view->latest / MOVEMENT_DAY == view->now / MOVEMENT_DAY) {
+            RIGHT(98, 158, 114, INK, "%02d:%02d:%02d", latest.hour, latest.minute, latest.second);
+        } else {
+            RIGHT(98, 158, 114, INK, "%02d-%02d %02d:%02d:%02d",
+                  latest.month, latest.day, latest.hour, latest.minute, latest.second);
+        }
+    } else {
+        LEFT(28, 158, 184, notice ? ACCENT : MUTED, "%s", notice ? notice : "暂无记录");
+    }
+}
+
+static void draw_home(const movement_view_t *view)
+{
+    home_heading(view);
+    if (!view->clock_ready && view->store_ready && view->buttons_ready) {
+        home_clock_setup();
+        return;
+    }
+
+    const bool counts_ready = view->clock_ready && view->store_ready;
+    box(16, 76, 208, 109, 14, ROSE);
+    LEFT(28, 82, 184, ACCENT, "今日记录");
+    char count[12];
+    snprintf(count, sizeof(count), counts_ready ? "%u" : "--", view->home.today);
+    label(28, 102, 157, LV_TEXT_ALIGN_LEFT, &lv_font_montserrat_48, INK, "%s", count);
+    if (counts_ready) {
+        lv_point_t size;
+        lv_text_get_size(&size, count, &lv_font_montserrat_48, 0, 0, INT32_MAX, LV_TEXT_FLAG_NONE);
+        LEFT(36 + size.x, 125, 18, MUTED, "次");
+    }
+    box(28, 154, 184, 1, 0, GRID);
+    home_latest(view, counts_ready);
+
+    box(16, 193, 208, 43, 10, SHEET);
+    box(119, 202, 1, 25, 0, GRID);
+    LEFT(28, 193, 88, MUTED, "近60分钟");
+    LEFT(132, 193, 80, MUTED, "昨日");
+    if (counts_ready) {
+        LEFT(28, 213, 88, INK, "%u 次", view->home.recent_hour);
+        LEFT(132, 213, 80, INK, "%u 次", view->home.yesterday);
+    } else {
+        LEFT(28, 213, 88, MUTED, "--");
+        LEFT(132, 213, 80, MUTED, "--");
+    }
+
+    const bool can_record = counts_ready && view->buttons_ready;
+    enum { record_width = 132, record_x = (240 - record_width) / 2, record_y = 245 };
+    if (can_record && !view->record_wait_seconds) {
+        box(record_x, record_y, record_width, 38, 10, pink_palette.accent);
+        LEFT(record_x + 20, record_y + 9, 53, pink_palette.paper, "记一笔");
+        RIGHT(record_x + 76, record_y + 9, 36, pink_palette.rose, "中键");
+    } else {
+        home_button_frame(record_x, record_y, record_width);
+        if (can_record) {
+            CENTER(record_x, record_y + 9, record_width, ACCENT, "%u 秒后可记", view->record_wait_seconds);
+        } else {
+            CENTER(record_x, record_y + 9, record_width, MUTED, "记录不可用");
+        }
+    }
+    if (view->buttons_ready) {
+        CENTER(12, 290, 216, MUTED, "上键趋势  长按菜单  下键今日");
+    }
 }
 
 static void draw_week(const movement_view_t *view)

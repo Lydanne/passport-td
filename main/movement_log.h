@@ -52,7 +52,10 @@ bool movement_restore_finish(movement_log_t *log, const movement_restore_t *rest
 bool movement_log_append(movement_log_t *log, uint32_t stamp);
 bool movement_log_undo(movement_log_t *log);
 bool movement_log_latest(const movement_log_t *log, uint32_t *stamp);
-bool movement_log_has_recent_record(const movement_log_t *log, uint32_t now);
+// Seconds left in the guard window after a recording in this boot.
+unsigned movement_record_wait_elapsed(int64_t elapsed_us);
+// Seconds left before another entry is allowed based on the stored local times.
+unsigned movement_log_record_wait(const movement_log_t *log, uint32_t now);
 
 typedef struct {
     unsigned today, yesterday, recent_hour;

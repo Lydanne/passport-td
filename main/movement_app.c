@@ -330,16 +330,16 @@ static void save_import(void)
     }
 }
 
-static bool record_too_soon(uint32_t stamp, int64_t at)
+static unsigned record_wait_seconds(uint32_t stamp, int64_t at)
 {
     if (s_view.settings.record_guard_disabled) {
-        return false;
+        return 0;
     }
     // Within this boot, recalibration cannot change the elapsed time since recording.
     if (s_last_manual_record.sequence) {
-        return at - s_last_manual_record.at < MOVEMENT_RECORD_GUARD_SECONDS * SECOND_US;
+        return movement_record_wait_elapsed(at - s_last_manual_record.at);
     }
-    return movement_log_has_recent_record(&s_log, stamp);
+    return movement_log_record_wait(&s_log, stamp);
 }
 
 static void home_action(key_action_t key)
@@ -357,8 +357,9 @@ static void home_action(key_action_t key)
     } else if (s_view.store_ready) {
         if (!clock_at(key.received_at, &stamp)) {
             open_clock(false, key.received_at);
-        } else if (record_too_soon(stamp, key.received_at)) {
+        } else if (record_wait_seconds(stamp, key.received_at)) {
             notice(MOVEMENT_NOTICE_RECORD_TOO_SOON);
+            movement_sound_blocked(s_view.settings.volume);
         } else if (store_result(movement_store_append(&s_log, stamp))) {
             s_last_manual_record.sequence = s_log.last_sequence;
             s_last_manual_record.at = key.received_at;
@@ -617,12 +618,18 @@ static bool refresh_view(int64_t now, bool redraw, bool waking)
         bool was_set = s_view.clock_ready;
         uint32_t previous_minute = s_view.now / 60;
         movement_home_stats_t previous = s_view.home;
+        unsigned previous_wait = s_view.record_wait_seconds;
+        s_view.record_wait_seconds = 0;
         if (clock_at(now, &s_view.now)) {
             s_view.home = movement_home_stats(&s_log, s_view.now);
+            if (s_view.store_ready && (s_last_manual_record.sequence || s_view.home.recent_hour)) {
+                s_view.record_wait_seconds = record_wait_seconds(s_view.now, now);
+            }
         }
         if (!redraw && was_set == s_view.clock_ready && previous_minute == s_view.now / 60 &&
             previous.today == s_view.home.today && previous.yesterday == s_view.home.yesterday &&
-            previous.recent_hour == s_view.home.recent_hour) {
+            previous.recent_hour == s_view.home.recent_hour &&
+            previous_wait == s_view.record_wait_seconds) {
             return true;
         }
         break;
@@ -724,7 +731,9 @@ void app_main(void)
     }
     refresh_view(esp_timer_get_time(), true, false);
     bsp_display_backlight(s_view.settings.brightness);
-    bool battery_ready = bsp_battery_init() == ESP_OK;
+    esp_err_t battery_status = bsp_battery_init();
+    // First-SOC timeout retains the gauge handle for later reads.
+    const bool poll_battery = battery_status == ESP_OK || battery_status == ESP_ERR_TIMEOUT;
     ESP_LOGI(TAG, "Offline movement assistant ready, heap free=%u, largest=%u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
@@ -820,7 +829,7 @@ void app_main(void)
         } else if (idle.screen != previous || previous_brightness != s_view.settings.brightness) {
             bsp_display_backlight(idle.screen == MOVEMENT_SCREEN_DIM ? DIM_PERCENT : s_view.settings.brightness);
         }
-        if (battery_ready && now >= next_battery_sample) {
+        if (poll_battery && now >= next_battery_sample) {
             int battery = bsp_battery_soc();
             dirty |= battery != s_view.battery;
             s_view.battery = battery;
