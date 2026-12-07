@@ -3,7 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const uint8_t magic[] = {'P', 'A', 'S', 'S', 'T', 'D', 1, 0};
+static const uint8_t magic[] = {'P', 'A', 'S', 'S', 'T', 'D'};
+enum { TIMESTAMP_VERSION = 1, AUTOMATIC_VERSION = 2 };
+#define AUTOMATIC_FIELD UINT32_C(0xffffff00)
 
 static uint32_t read_u32(const uint8_t *in)
 {
@@ -30,15 +32,15 @@ static uint32_t crc32(const uint8_t *data, size_t size)
     return ~crc;
 }
 
-static uint32_t in_entry_order(const movement_log_t *log, unsigned index)
-{
-    uint32_t sequence = log->last_sequence - (log->count - 1 - index);
-    return log->slots[movement_slot(sequence)] - 1;
-}
-
 size_t movement_backup_size(const movement_log_t *log)
 {
-    return MOVEMENT_BACKUP_HEADER_SIZE + 4 * log->count;
+    size_t size = MOVEMENT_BACKUP_HEADER_SIZE + 4 * log->count;
+    for (unsigned i = 0; i < log->count; ++i) {
+        if (movement_log_newest(log, i).automatic_bpm) {
+            size += 4;
+        }
+    }
+    return size;
 }
 
 bool movement_backup_write(const movement_log_t *log, uint8_t *data, size_t size)
@@ -47,56 +49,88 @@ bool movement_backup_write(const movement_log_t *log, uint8_t *data, size_t size
         return false;
     }
     uint8_t *payload = data + MOVEMENT_BACKUP_HEADER_SIZE;
+    uint8_t *write = payload;
     memcpy(data, magic, sizeof(magic));
+    data[6] = size > MOVEMENT_BACKUP_HEADER_SIZE + 4 * log->count ? AUTOMATIC_VERSION : TIMESTAMP_VERSION;
+    data[7] = 0;
     write_u32(data + 8, log->count);
     for (unsigned i = 0; i < log->count; ++i) {
-        write_u32(payload + 4 * i, in_entry_order(log, i));
+        movement_record_t record = movement_log_newest(log, log->count - 1 - i);
+        if (record.automatic_bpm) {
+            write_u32(write, AUTOMATIC_FIELD | record.automatic_bpm);
+            write += 4;
+        }
+        write_u32(write, record.stamp);
+        write += 4;
     }
     write_u32(data + 12, crc32(payload, size - MOVEMENT_BACKUP_HEADER_SIZE));
     return true;
 }
 
-bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps,
+bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, uint8_t *automatic_bpm,
                           unsigned capacity, unsigned *count)
 {
-    if (size < MOVEMENT_BACKUP_HEADER_SIZE || memcmp(data, magic, sizeof(magic))) {
+    if (size < MOVEMENT_BACKUP_HEADER_SIZE || size > MOVEMENT_BACKUP_MAX_SIZE ||
+        memcmp(data, magic, sizeof(magic)) || data[7] ||
+        (data[6] != TIMESTAMP_VERSION && data[6] != AUTOMATIC_VERSION)) {
         return false;
     }
+    bool tagged = data[6] == AUTOMATIC_VERSION;
     uint32_t entries = read_u32(data + 8);
+    size_t payload_size = size - MOVEMENT_BACKUP_HEADER_SIZE;
     if (entries > MOVEMENT_CAPACITY || entries > capacity ||
-        size != MOVEMENT_BACKUP_HEADER_SIZE + 4 * entries) {
+        payload_size < 4 * entries || payload_size > (tagged ? 8 : 4) * entries) {
         return false;
     }
     const uint8_t *payload = data + MOVEMENT_BACKUP_HEADER_SIZE;
-    if (crc32(payload, size - MOVEMENT_BACKUP_HEADER_SIZE) != read_u32(data + 12)) {
+    if (crc32(payload, payload_size) != read_u32(data + 12)) {
         return false;
     }
     // The destination may start at the input buffer. Decoded entries are
     // written behind the portion of the payload still being read.
+    size_t offset = 0;
     for (unsigned i = 0; i < entries; ++i) {
-        uint32_t stamp = read_u32(payload + 4 * i);
-        if (!movement_stamp_valid(stamp)) {
+        if (payload_size - offset < 4) {
             return false;
         }
-        stamps[i] = stamp;
+        movement_record_t record = {.stamp = read_u32(payload + offset)};
+        offset += 4;
+        if (tagged && (record.stamp & AUTOMATIC_FIELD) == AUTOMATIC_FIELD) {
+            if (!automatic_bpm || (uint8_t)record.stamp == 0 || payload_size - offset < 4) {
+                return false;
+            }
+            record.automatic_bpm = (uint8_t)record.stamp;
+            record.stamp = read_u32(payload + offset);
+            offset += 4;
+        }
+        if (!movement_record_valid(record)) {
+            return false;
+        }
+        stamps[i] = record.stamp;
+        if (automatic_bpm) {
+            automatic_bpm[i] = record.automatic_bpm;
+        }
+    }
+    if (offset != payload_size) {
+        return false;
     }
     *count = entries;
     return true;
 }
 
-static int compare_stamps(const void *a, const void *b)
+static int compare_keys(const void *a, const void *b)
 {
-    uint32_t left = *(const uint32_t *)a;
-    uint32_t right = *(const uint32_t *)b;
+    uint64_t left = *(const uint64_t *)a;
+    uint64_t right = *(const uint64_t *)b;
     return (left > right) - (left < right);
 }
 
-static unsigned stamp_lower_bound(const uint32_t *sorted, unsigned count, uint32_t stamp)
+static unsigned key_lower_bound(const uint64_t *sorted, unsigned count, uint64_t key)
 {
     unsigned first = 0;
     while (first < count) {
         unsigned mid = first + (count - first) / 2;
-        if (sorted[mid] < stamp) {
+        if (sorted[mid] < key) {
             first = mid + 1;
         } else {
             count = mid;
@@ -105,16 +139,26 @@ static unsigned stamp_lower_bound(const uint32_t *sorted, unsigned count, uint32
     return first;
 }
 
-movement_backup_merge_t movement_backup_missing(const movement_log_t *log, uint32_t *stamps,
-                                                 unsigned count, unsigned *missing)
+static uint64_t match_key(uint32_t stamp, uint8_t automatic_bpm)
 {
-    *missing = 0;
+    return (uint64_t)stamp << 8 | automatic_bpm;
+}
+
+movement_backup_merge_t movement_backup_missing(const movement_log_t *log, movement_backup_batch_t *batch)
+{
+    unsigned count = batch->count;
+    batch->count = 0;
+    uint32_t *stamps = batch->stamps;
+    uint8_t *bpm = batch->automatic_bpm;
     if (!count || !log->count) {
-        *missing = count;
-        return count <= MOVEMENT_CAPACITY ? MOVEMENT_BACKUP_MERGE_OK : MOVEMENT_BACKUP_MERGE_FULL;
+        if (count > MOVEMENT_CAPACITY) {
+            return MOVEMENT_BACKUP_MERGE_FULL;
+        }
+        batch->count = count;
+        return MOVEMENT_BACKUP_MERGE_OK;
     }
 
-    uint32_t *sorted = malloc(log->count * sizeof(*sorted));
+    uint64_t *sorted = malloc(log->count * sizeof(*sorted));
     uint16_t *matched = calloc(log->count, sizeof(*matched));
     if (!sorted || !matched) {
         free(sorted);
@@ -122,22 +166,28 @@ movement_backup_merge_t movement_backup_missing(const movement_log_t *log, uint3
         return MOVEMENT_BACKUP_MERGE_NO_MEMORY;
     }
     for (unsigned i = 0; i < log->count; ++i) {
-        sorted[i] = in_entry_order(log, i);
+        movement_record_t record = movement_log_newest(log, i);
+        sorted[i] = match_key(record.stamp, record.automatic_bpm);
     }
-    qsort(sorted, log->count, sizeof(*sorted), compare_stamps);
+    qsort(sorted, log->count, sizeof(*sorted), compare_keys);
 
     unsigned added = 0;
     for (unsigned i = 0; i < count; ++i) {
         uint32_t stamp = stamps[i];
-        unsigned first = stamp_lower_bound(sorted, log->count, stamp);
+        uint64_t key = match_key(stamp, bpm ? bpm[i] : 0);
+        unsigned first = key_lower_bound(sorted, log->count, key);
         if (first < log->count) {
             unsigned next = first + matched[first];
-            if (next < log->count && sorted[next] == stamp) {
+            if (next < log->count && sorted[next] == key) {
                 ++matched[first];
                 continue;
             }
         }
-        stamps[added++] = stamp;
+        stamps[added] = stamp;
+        if (bpm) {
+            bpm[added] = bpm[i];
+        }
+        ++added;
     }
     free(matched);
     free(sorted);
@@ -145,6 +195,6 @@ movement_backup_merge_t movement_backup_missing(const movement_log_t *log, uint3
     if (added > MOVEMENT_CAPACITY - log->count || added > UINT32_MAX - log->last_sequence) {
         return MOVEMENT_BACKUP_MERGE_FULL;
     }
-    *missing = added;
+    batch->count = added;
     return MOVEMENT_BACKUP_MERGE_OK;
 }

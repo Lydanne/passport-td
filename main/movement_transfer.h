@@ -1,8 +1,8 @@
 #pragma once
 
 #include "esp_err.h"
+#include "movement_backup.h"
 #include "movement_clock.h"
-#include "movement_log.h"
 
 #define MOVEMENT_TRANSFER_HOST "192.168.4.1"
 
@@ -23,5 +23,6 @@ esp_err_t movement_transfer_start(const movement_log_t *log, bool needs_clock,
                                   char ssid[MOVEMENT_TRANSFER_SSID_SIZE]);
 movement_transfer_event_t movement_transfer_poll(int64_t now, unsigned *seconds_left);
 bool movement_transfer_take_clock(movement_clock_sample_t *sample);
-// On success, return the completed backup when requested.
-esp_err_t movement_transfer_stop(uint32_t **stamps, unsigned *count);
+// On success, return the completed backup when requested. Free its stamps
+// pointer to release both arrays.
+esp_err_t movement_transfer_stop(movement_backup_batch_t *upload);

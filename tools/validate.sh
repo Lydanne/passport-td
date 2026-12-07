@@ -80,6 +80,9 @@ run_static_checks() {
         -o "${test_dir}/test_movement_log"
     "${test_dir}/test_movement_log"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_movement_heart.c main/movement_heart.c -lm -o "${test_dir}/test_movement_heart"
+    "${test_dir}/test_movement_heart"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_movement_clock.c main/movement_clock.c main/movement_log.c \
         -o "${test_dir}/test_movement_clock"
     "${test_dir}/test_movement_clock"
