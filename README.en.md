@@ -4,7 +4,7 @@
 
 ## Fetal Movement Tracker
 
-By [lydanne](https://github.com/lydanne) · [Application source](https://github.com/Lydanne/passport-td/tree/feature/fetal-movement)
+By [lydanne](https://github.com/lydanne) · [Application source](https://github.com/Lydanne/passport-td/tree/main)
 
 An offline fetal movement tracker for the FoloToy AI Passport, using its 240×320 display and three function buttons. Each short press of OK on the home screen records a movement with a timestamp to the second. The device stores records in its own flash and works offline.
 
@@ -35,10 +35,10 @@ The device keeps up to 4,096 entries. When full, each new entry replaces the ear
 
 ### Build and flash
 
-The target is a FoloToy AI Passport with an ESP32-C3 and 8 MB of flash. Install and activate ESP-IDF 5.5.3, then build from the application branch. [ESP-IDF setup guide](docs/development/engineering/environment-setup.md)
+The target is a FoloToy AI Passport with an ESP32-C3 and 8 MB of flash. Install and activate ESP-IDF 5.5.3, then build from the main branch. [ESP-IDF setup guide](docs/development/engineering/environment-setup.md)
 
 ```sh
-git clone --branch feature/fetal-movement https://github.com/Lydanne/passport-td.git
+git clone https://github.com/Lydanne/passport-td.git
 cd passport-td
 ./tools/validate.sh
 ```

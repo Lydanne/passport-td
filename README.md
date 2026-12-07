@@ -4,7 +4,7 @@
 
 ## 胎动助手
 
-作者 [lydanne](https://github.com/lydanne) · [作品源码](https://github.com/Lydanne/passport-td/tree/feature/fetal-movement)
+作者 [lydanne](https://github.com/lydanne) · [作品源码](https://github.com/Lydanne/passport-td/tree/main)
 
 运行在 FoloToy AI Passport 上的离线胎动记录器，使用原机 240×320 屏幕和三颗功能键。每次在首页短按中键记录一笔，时间精确到秒。数据写入设备 Flash，全程离线。
 
@@ -35,10 +35,10 @@ _界面预览使用示例数据。_
 
 ### 构建和刷写
 
-目标硬件为 ESP32-C3、8 MB Flash 的 FoloToy AI Passport。安装并激活 ESP-IDF 5.5.3 后，从作品分支构建。 [ESP-IDF 环境设置](docs/development/engineering/environment-setup.zh_CN.md)
+目标硬件为 ESP32-C3、8 MB Flash 的 FoloToy AI Passport。安装并激活 ESP-IDF 5.5.3 后，从主分支构建。 [ESP-IDF 环境设置](docs/development/engineering/environment-setup.zh_CN.md)
 
 ```sh
-git clone --branch feature/fetal-movement https://github.com/Lydanne/passport-td.git
+git clone https://github.com/Lydanne/passport-td.git
 cd passport-td
 ./tools/validate.sh
 ```

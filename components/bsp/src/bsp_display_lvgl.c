@@ -4,8 +4,11 @@
 #include "bsp_display_rounding.h"
 #include "bsp_display_capture.h"
 #include "bsp_pins.h"
+#include "esp_lcd_panel_ops.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <string.h>
 
 static const char *TAG = "bsp_lvgl";
@@ -15,6 +18,7 @@ static const char *TAG = "bsp_lvgl";
 static lv_display_t *s_disp;
 static bool s_port_initialized;
 static bool s_port_init_failed;
+static bool s_panel_in_standby;
 
 static void rounded_flush_event(lv_event_t *event)
 {
@@ -138,4 +142,46 @@ bool bsp_lvgl_lock(int timeout_ms) {
 }
 void bsp_lvgl_unlock(void) {
     if (s_disp) lvgl_port_unlock();
+}
+
+esp_err_t bsp_lvgl_set_standby(bool standby)
+{
+    if (!s_disp) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!bsp_lvgl_lock(100)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    lv_timer_t *refresh = lv_display_get_refr_timer(s_disp);
+    esp_err_t error = ESP_OK;
+    if (standby && !s_panel_in_standby) {
+        lv_timer_pause(refresh);
+        error = lvgl_port_stop();
+        // With the handler disabled, LVGL 9.5 asks the port task to retry in 1 ms.
+        // Keep the handler enabled with the display timer paused and the tick stopped.
+        lv_timer_enable(true);
+        if (error == ESP_OK) {
+            // The SPI panel command drains pending pixel DMA before sending Sleep In.
+            error = esp_lcd_panel_disp_sleep(bsp_display_panel(), true);
+        }
+        if (error != ESP_OK) {
+            lvgl_port_resume();
+            lv_timer_resume(refresh);
+        } else {
+            s_panel_in_standby = true;
+        }
+    } else if (!standby && s_panel_in_standby) {
+        error = esp_lcd_panel_disp_sleep(bsp_display_panel(), false);
+        if (error == ESP_OK) {
+            // ESP-IDF's ST7789 driver waits 100 ms. Allow 120 ms before reentry.
+            vTaskDelay(pdMS_TO_TICKS(20) + 1);
+            error = lvgl_port_resume();
+        }
+        if (error == ESP_OK) {
+            s_panel_in_standby = false;
+            lv_timer_resume(refresh);
+        }
+    }
+    bsp_lvgl_unlock();
+    return error;
 }
