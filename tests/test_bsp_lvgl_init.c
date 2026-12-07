@@ -8,6 +8,8 @@ static lv_display_t display;
 static int panel_present = 1, lock_depth, port_live, display_live, callback_live;
 static int fail_lock, fail_port, fail_display, fail_event, init_calls, unlocked_flushes;
 static int panel_token, io_token;
+static struct lv_timer_t { bool paused; } refresh_timer;
+static bool tick_stopped, handler_running = true, sleeping, fail_sleep, fail_wake;
 esp_lcd_panel_handle_t bsp_display_panel(void) { return panel_present ? &panel_token : NULL; }
 esp_lcd_panel_io_handle_t bsp_display_io(void) { return &io_token; }
 esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg) {
@@ -24,6 +26,43 @@ bool lvgl_port_lock(uint32_t timeout) {
     (void)timeout; assert(port_live);
     if (fail_lock) return false;
     ++lock_depth; return true;
+}
+esp_err_t lvgl_port_stop(void) {
+    assert(lock_depth && refresh_timer.paused && !tick_stopped);
+    tick_stopped = true;
+    handler_running = false;
+    return ESP_OK;
+}
+esp_err_t lvgl_port_resume(void) {
+    assert(lock_depth && refresh_timer.paused && !sleeping);
+    tick_stopped = false;
+    handler_running = true;
+    return ESP_OK;
+}
+lv_timer_t *lv_display_get_refr_timer(lv_display_t *disp) {
+    assert(lock_depth && disp == &display);
+    return &refresh_timer;
+}
+void lv_timer_pause(lv_timer_t *timer) {
+    assert(lock_depth && timer == &refresh_timer && !sleeping);
+    timer->paused = true;
+}
+void lv_timer_resume(lv_timer_t *timer) {
+    assert(lock_depth && timer == &refresh_timer && !sleeping && !tick_stopped);
+    timer->paused = false;
+}
+void lv_timer_enable(bool enabled) {
+    assert(lock_depth && refresh_timer.paused);
+    handler_running = enabled;
+}
+esp_err_t esp_lcd_panel_disp_sleep(esp_lcd_panel_handle_t panel, bool sleep) {
+    assert(lock_depth && panel == &panel_token && refresh_timer.paused && tick_stopped);
+    if (sleep ? fail_sleep : fail_wake) return ESP_FAIL;
+    sleeping = sleep;
+    return ESP_OK;
+}
+void vTaskDelay(TickType_t ticks) {
+    assert(lock_depth && !sleeping && refresh_timer.paused && ticks >= 20);
 }
 void lvgl_port_unlock(void) {
     assert(lock_depth > 0);
@@ -82,5 +121,23 @@ int main(void) {
     lv_event_t ev = { .target = &display, .area = &area };
     rounded_flush_event(&ev);
     assert(pixels[0] == 0 && pixels[BSP_LCD_W - 1] == 0 && pixels[BSP_LCD_W / 2] == 0xffff);
-    puts("BSP LVGL initialization tests: PASS");
+    fail_lock = true;
+    assert(bsp_lvgl_set_standby(true) == ESP_ERR_TIMEOUT);
+    assert(!refresh_timer.paused && !sleeping && !tick_stopped);
+    fail_lock = false;
+    fail_sleep = true;
+    assert(bsp_lvgl_set_standby(true) == ESP_FAIL);
+    assert(!refresh_timer.paused && !sleeping && !tick_stopped);
+    fail_sleep = false;
+    assert(bsp_lvgl_set_standby(true) == ESP_OK);
+    assert(bsp_lvgl_set_standby(true) == ESP_OK);
+    assert(refresh_timer.paused && sleeping && tick_stopped && handler_running);
+    fail_wake = true;
+    assert(bsp_lvgl_set_standby(false) == ESP_FAIL);
+    assert(refresh_timer.paused && sleeping && tick_stopped && handler_running);
+    fail_wake = false;
+    assert(bsp_lvgl_set_standby(false) == ESP_OK);
+    assert(bsp_lvgl_set_standby(false) == ESP_OK);
+    assert(!refresh_timer.paused && !sleeping && !tick_stopped && handler_running);
+    puts("BSP LVGL initialization and standby tests: PASS");
 }

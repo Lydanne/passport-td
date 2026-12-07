@@ -1,3 +1,4 @@
+#include "movement_idle.h"
 #include "movement_log.h"
 #include "movement_store.h"
 #include "movement_ui.h"
@@ -11,11 +12,23 @@
 #include "bsp_pins.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "lvgl.h"
 
 #define SECOND_US INT64_C(1000000)
+#define BRIGHT_PERCENT 65
+#define DIM_PERCENT 12
+
+_Static_assert(BSP_BTN_COUNT <= 32, "Movement idle state stores buttons as bits");
+
+typedef struct {
+    bsp_btn_t button;
+    movement_key_event_t event;
+    int64_t received_at;
+} key_input_t;
 
 typedef struct {
     bsp_btn_t button;
@@ -36,28 +49,15 @@ static bool s_clock_from_menu;
 static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *context)
 {
     (void)context;
-    // The BSP calls these events serially. Only complete gestures enter the queue.
-    static bool pressing[BSP_BTN_COUNT];
-    static bool held[BSP_BTN_COUNT];
-    if (event == BSP_BTN_PRESS) {
-        pressing[button] = true;
-        held[button] = false;
-        return;
+    key_input_t input = {.button = button, .received_at = esp_timer_get_time()};
+    switch (event) {
+    case BSP_BTN_PRESS: input.event = MOVEMENT_KEY_PRESS; break;
+    case BSP_BTN_LONG: input.event = MOVEMENT_KEY_LONG; break;
+    case BSP_BTN_RELEASE: input.event = MOVEMENT_KEY_RELEASE; break;
+    default: return;
     }
-    if (!pressing[button] || (event != BSP_BTN_LONG && event != BSP_BTN_RELEASE)) {
-        return;
-    }
-    bool enqueue = !held[button];
-    if (event == BSP_BTN_LONG) {
-        held[button] = true;
-    } else {
-        pressing[button] = false;
-    }
-    if (enqueue) {
-        key_action_t action = {button, event == BSP_BTN_LONG, esp_timer_get_time()};
-        if (xQueueSend(s_input, &action, 0) != pdTRUE) {
-            atomic_store(&s_input_lost, true);
-        }
+    if (xQueueSend(s_input, &input, 0) != pdTRUE) {
+        atomic_store(&s_input_lost, true);
     }
 }
 
@@ -268,7 +268,7 @@ static void handle_action(key_action_t key)
     }
 }
 
-static bool refresh_view(int64_t now, bool redraw)
+static bool refresh_view(int64_t now, bool redraw, bool waking)
 {
     s_view.has_latest = movement_log_latest(&s_log, &s_view.latest);
     switch (s_view.page) {
@@ -306,6 +306,11 @@ static bool refresh_view(int64_t now, bool redraw)
         return false;
     }
     movement_ui_draw(&s_view);
+    if (waking) {
+        // Paint current data before turning the backlight on.
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(NULL);
+    }
     bsp_lvgl_unlock();
     return true;
 }
@@ -333,6 +338,16 @@ static void load_storage(void)
 
 void app_main(void)
 {
+    // Hold the APB at its normal rate so LCD backlight PWM and board buses keep their timing.
+    esp_pm_config_t power = {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = false,
+    };
+    esp_err_t power_error = esp_pm_configure(&power);
+    if (power_error != ESP_OK) {
+        ESP_LOGW(TAG, "CPU frequency scaling unavailable: %s", esp_err_to_name(power_error));
+    }
     if (bsp_display_init() != ESP_OK || !bsp_lvgl_init() || !bsp_lvgl_lock(1000)) {
         ESP_LOGE(TAG, "Display initialization failed");
         return;
@@ -341,38 +356,76 @@ void app_main(void)
     bsp_lvgl_unlock();
 
     load_storage();
-    s_input = xQueueCreate(32, sizeof(key_action_t));
+    s_input = xQueueCreate(32, sizeof(key_input_t));
     s_view.buttons_ready = s_input && bsp_button_init(on_button, NULL) == ESP_OK;
     if (!s_view.buttons_ready) {
         ESP_LOGE(TAG, "Button initialization failed");
     }
 
-    bsp_display_backlight(65);
-    refresh_view(esp_timer_get_time(), true);
+    bsp_display_backlight(BRIGHT_PERCENT);
+    refresh_view(esp_timer_get_time(), true, false);
     bool battery_ready = bsp_battery_init() == ESP_OK;
     ESP_LOGI(TAG, "Offline movement assistant ready, heap free=%u, largest=%u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
-    int64_t last_input = esp_timer_get_time();
+    movement_idle_t idle = {.last_input_us = esp_timer_get_time()};
     int64_t next_battery_sample = 0;
     int64_t rendered_second = -1;
     bool dirty = true;
-    bool dimmed = false;
+    bool waking = false;
     for (;;) {
-        key_action_t key;
-        if (s_input && xQueueReceive(s_input, &key, pdMS_TO_TICKS(150)) == pdTRUE) {
-            last_input = esp_timer_get_time();
-            handle_action(key);
-            dirty = true;
-        } else if (!s_input) {
-            vTaskDelay(pdMS_TO_TICKS(150));
+        movement_screen_t previous = idle.screen;
+        TickType_t wait = previous == MOVEMENT_SCREEN_OFF ? portMAX_DELAY : pdMS_TO_TICKS(150);
+        key_input_t input;
+        bool received = false;
+        if (s_input) {
+            received = xQueueReceive(s_input, &input, wait) == pdTRUE;
+        } else {
+            vTaskDelay(wait);
         }
         if (atomic_exchange(&s_input_lost, false)) {
+            xQueueReset(s_input);
+            idle = (movement_idle_t){.last_input_us = esp_timer_get_time()};
             notice(MOVEMENT_NOTICE_INPUT_LOST);
             dirty = true;
+        } else if (received) {
+            movement_key_action_t action = movement_idle_key(&idle, input.button, input.event,
+                                                             input.received_at);
+            if (action != MOVEMENT_KEY_NONE) {
+                key_action_t key = {input.button, action == MOVEMENT_KEY_LONG_ACTION, input.received_at};
+                handle_action(key);
+                dirty = true;
+            }
         }
         int64_t now = esp_timer_get_time();
+        if (s_view.buttons_ready) {
+            movement_idle_update(&idle, now);
+        }
+        if (idle.screen == MOVEMENT_SCREEN_OFF) {
+            if (previous != MOVEMENT_SCREEN_OFF) {
+                bsp_display_backlight(0);
+                esp_err_t error = bsp_lvgl_set_standby(true);
+                if (error != ESP_OK) {
+                    ESP_LOGW(TAG, "LCD standby unavailable: %s", esp_err_to_name(error));
+                }
+            }
+            // In standby the application waits for input, without UI or I2C polling.
+            continue;
+        }
+        if (previous == MOVEMENT_SCREEN_OFF) {
+            waking = true;
+            dirty = true;
+            next_battery_sample = 0;
+        }
+        if (waking) {
+            if (bsp_lvgl_set_standby(false) != ESP_OK) {
+                continue;
+            }
+            now = esp_timer_get_time();
+        } else if (idle.screen != previous) {
+            bsp_display_backlight(idle.screen == MOVEMENT_SCREEN_DIM ? DIM_PERCENT : BRIGHT_PERCENT);
+        }
         if (battery_ready && now >= next_battery_sample) {
             int battery = bsp_battery_soc();
             dirty |= battery != s_view.battery;
@@ -383,19 +436,18 @@ void app_main(void)
             s_view.notice = MOVEMENT_NOTICE_NONE;
             dirty = true;
         }
-        bool dim = now - last_input >= 45 * SECOND_US;
-        if (dim != dimmed) {
-            bsp_display_backlight(dim ? 12 : 65);
-            dimmed = dim;
-        }
         int64_t second = now / SECOND_US;
         bool clock_tick = s_view.page == MOVEMENT_HOME && s_view.clock_ready &&
                           second != rendered_second;
         if (dirty || clock_tick) {
-            dirty = !refresh_view(now, dirty);
+            dirty = !refresh_view(now, dirty, waking);
             if (!dirty) {
                 rendered_second = second;
             }
+        }
+        if (waking && !dirty) {
+            bsp_display_backlight(BRIGHT_PERCENT);
+            waking = false;
         }
     }
 }
