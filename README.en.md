@@ -6,6 +6,10 @@ By [lydanne](https://github.com/lydanne) · [Application source](https://github.
 
 An offline fetal movement tracker for the FoloToy AI Passport, using its 240×320 display and three function buttons. Each short press of OK on the home screen records a movement with a timestamp to the second. The device stores records in its own flash and works offline.
 
+![Fetal Movement Tracker screens for recording, trends, history, clock setup and undo](docs/assets/fetal-movement-preview.png)
+
+_The preview uses sample data._
+
 ## Recording and statistics
 
 1. After power-on, press OK to set local time. Use Up and Down to adjust a field and OK to advance. Compare the time with a clock and confirm at the start of the displayed minute. Confirm the clock after each power-on. Existing records remain available.
