@@ -372,15 +372,6 @@ static void clock_action(key_action_t key)
                          key.button == BSP_BTN_UP ? step : -step);
 }
 
-static uint8_t adjust_percent(uint8_t current, int min, int delta)
-{
-    int value = (int)current + delta;
-    if (value < min) {
-        return (uint8_t)min;
-    }
-    return value > 100 ? 100 : (uint8_t)value;
-}
-
 static void save_settings(void)
 {
     esp_err_t error = movement_store_set_settings(s_view.settings);
@@ -406,38 +397,26 @@ static void open_clear_records(void)
 
 static void settings_action(key_action_t key)
 {
-    if (key.button == BSP_BTN_OK) {
-        if (key.held) {
-            cancel_settings(MOVEMENT_MENU);
-        } else if (!s_view.store_ready) {
-            return;
-        } else if (s_view.setting_field == MOVEMENT_SETTING_SAVE) {
-            save_settings();
-        } else if (s_view.setting_field == MOVEMENT_SETTING_CLEAR) {
-            open_clear_records();
-        } else {
-            ++s_view.setting_field;
-        }
+    if (key.button != BSP_BTN_OK) {
+        s_view.setting_field = movement_settings_move(s_view.setting_field, key.button == BSP_BTN_UP);
+        return;
+    }
+    if (key.held) {
+        cancel_settings(MOVEMENT_MENU);
+        return;
+    }
+    if (!s_view.store_ready) {
         return;
     }
 
-    int direction = key.button == BSP_BTN_UP ? 1 : -1;
-    switch (s_view.setting_field) {
-    case MOVEMENT_SETTING_THEME:
-        s_view.settings.theme = s_view.settings.theme == MOVEMENT_THEME_DARK ? MOVEMENT_THEME_PINK : MOVEMENT_THEME_DARK;
+    switch (movement_settings_activate(&s_view.settings, s_view.setting_field)) {
+    case MOVEMENT_SETTINGS_SAVE:
+        save_settings();
         break;
-    case MOVEMENT_SETTING_VOLUME:
-        s_view.settings.volume = adjust_percent(s_view.settings.volume, 0, 10 * direction);
+    case MOVEMENT_SETTINGS_OPEN_CLEAR:
+        open_clear_records();
         break;
-    case MOVEMENT_SETTING_BRIGHTNESS:
-        s_view.settings.brightness = adjust_percent(s_view.settings.brightness, MOVEMENT_BRIGHTNESS_MIN,
-                                                    5 * direction);
-        break;
-    case MOVEMENT_SETTING_SAVE:
-        s_view.setting_field = key.button == BSP_BTN_DOWN ? MOVEMENT_SETTING_CLEAR : MOVEMENT_SETTING_THEME;
-        break;
-    case MOVEMENT_SETTING_CLEAR:
-        s_view.setting_field = key.button == BSP_BTN_UP ? MOVEMENT_SETTING_SAVE : MOVEMENT_SETTING_THEME;
+    case MOVEMENT_SETTINGS_STAY:
         break;
     }
 }

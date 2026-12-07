@@ -25,15 +25,19 @@ The past-60-minute count can cross midnight. Clock adjustments affect subsequent
 
 ### Settings
 
-Hold OK on the home screen to open the options menu, then select Settings. Use Up and Down to adjust the current value and press OK to move to the next field. Press OK on Save Settings to confirm.
+Hold OK on the home screen to open the options menu. Use Up or Down to highlight Settings, then press OK to open it. Settings opens with Theme highlighted. **Use Up and Down to move the highlight**, wrapping at either end. **Press OK to act on the highlighted item**.
 
-- **Theme.** Choose Light pink or Dark. Light pink is the default. The preview updates immediately, and the saved theme applies to every screen.
-- **Recording tone.** Adjust the sound in 10% steps down to mute. The default is 70%. The tone uses your chosen volume after a successful recording.
-- **Display brightness.** Choose from 20% to 100% in 5% steps. The default is 65%. The preview updates immediately, and the display resumes the selected brightness when it wakes.
+| Item | What OK does |
+| --- | --- |
+| Theme | Switches between Light pink and Dark with an immediate preview. The saved theme applies to every screen. The default is Light pink. |
+| Recording tone | Raises volume by 10 percentage points, then returns to Mute after 100%. The default is 70%. The tone plays at the saved volume after you record an entry. |
+| Display brightness | Raises brightness by 5 percentage points with an immediate preview, then returns to 20% after 100%. The default is 65%. The display resumes the selected brightness when it wakes. |
+| Save Settings | Saves all three values and returns to the options menu with a confirmation message. |
+| Clear Records | Opens a confirmation screen showing how many entries will be deleted. If there are no entries, the device shows a message. |
 
-Saved settings stay on the device across power cycles. Hold OK for about 0.5 seconds and release it to cancel and return to the menu. Hold it for 1.5 seconds to cancel and go directly home.
+Saved settings stay on the device across power cycles. In Settings, hold OK for about 0.5 seconds and release it to discard your edits and return to the options menu. Hold it for 1.5 seconds to discard your edits and go directly home.
 
-From Save Settings, press Down to select Clear Records, then press OK to see how many entries will be deleted. The confirmation screen starts on Cancel. Press Down to select Confirm Clear, then press OK to delete all local movement records. You cannot undo the deletion once confirmed. If power is interrupted during deletion, the device finishes clearing the records on startup.
+The clear confirmation screen starts on Cancel. Press OK on Cancel to return to Settings. To delete all local movement records, press Down to select Confirm Clear, then press OK. Deletion is permanent. If the device loses power while clearing records, it resumes when it starts up again.
 
 ![Options menu, settings in light pink and dark themes, and the clear records confirmation screen](docs/assets/fetal-movement-settings.png)
 
@@ -92,7 +96,7 @@ Check the Chinese labels and charts. Set the clock and note the day's current co
 
 Press Down from home for today's analysis. Press OK to check the entries and totals for today, then hold OK for about 0.5 seconds and release it to return to today's analysis. From home, press Up and choose an older date with records in the seven-day trend. Press OK twice to see its hourly distribution and entries. Verify that the selection stays on the same date when going back one page at a time. Keep holding OK from the details page for 1.5 seconds and check that it takes you directly home. Check that the next-hour reference appears only in today's analysis and disappears at 23:00.
 
-Change the theme and brightness in Settings and check the preview, cancellation, and save. Record once at a lower confirmation volume and then at mute. Restart and check that all three saved settings are restored.
+In Settings, check that Up and Down move the highlight through all five items and wrap at either end. Press OK repeatedly on an item to check value cycling and the live theme and brightness previews. Check that advancing past 100% returns to Mute for sound and 20% for brightness. Save a lower volume and then Mute, and record once at each level to check the sound. Hold OK to discard a change, then restart and check that all three saved settings are restored.
 
 Use test entries to check the clear flow. Choose Cancel first and verify that the entries remain, then confirm deletion. Restart and check that history is empty, the saved settings load, and you can add a new entry.
 

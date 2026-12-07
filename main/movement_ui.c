@@ -479,23 +479,21 @@ static void draw_settings(const movement_view_t *view)
 
     bool ready_to_save = view->setting_field == MOVEMENT_SETTING_SAVE;
     box(16, 190, 208, 34, 8, ready_to_save ? INK : SHEET);
-    CENTER(18, 197, 204, ready_to_save ? SHEET : MUTED, ready_to_save ? "中键保存设置" : "保存设置");
+    CENTER(18, 197, 204, ready_to_save ? SHEET : MUTED, "保存设置");
     bool ready_to_clear = view->setting_field == MOVEMENT_SETTING_CLEAR;
     box(16, 229, 208, 34, 8, ready_to_clear ? ROSE : SHEET);
     CENTER(18, 236, 204, ready_to_clear ? ACCENT : MUTED, "清空记录");
 
+    const char *hint = "上下键选择  中键调整";
     if (!view->store_ready) {
-        footer("清空未完成，请重启", cancel_hint);
+        hint = "清空未完成，请重启";
     } else if (ready_to_clear) {
-        const char *message = view->notice == MOVEMENT_NOTICE_CLEARED || view->notice == MOVEMENT_NOTICE_NO_RECORD
-                              ? status(view) : "上键返回  中键进入";
-        footer(message, cancel_hint);
+        hint = view->notice == MOVEMENT_NOTICE_CLEARED || view->notice == MOVEMENT_NOTICE_NO_RECORD
+               ? status(view) : "上下键选择  中键进入";
     } else if (ready_to_save) {
-        footer(view->notice == MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED ? "保存失败，按中键重试" : "上键调整  下键选清空",
-               cancel_hint);
-    } else {
-        footer("上下键调整  中键下一项", cancel_hint);
+        hint = view->notice == MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED ? "保存失败，按中键重试" : "上下键选择  中键保存";
     }
+    footer(hint, cancel_hint);
 }
 
 static void draw_clear_records(const movement_view_t *view)

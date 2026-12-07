@@ -92,6 +92,10 @@ run_static_checks() {
         -o "${test_dir}/test_movement_idle"
     "${test_dir}/test_movement_idle"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_movement_settings.c main/movement_settings.c \
+        -o "${test_dir}/test_movement_settings"
+    "${test_dir}/test_movement_settings"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_movement_backup.c main/movement_backup.c main/movement_log.c \
         -o "${test_dir}/test_movement_backup"
     "${test_dir}/test_movement_backup"
