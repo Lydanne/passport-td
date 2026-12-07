@@ -12,6 +12,10 @@
 
 ## Unreleased
 
+## v0.5.2-passport-td - 2026-12-07
+
+- Merged the early Fetal Movement Tracker development branch into `main` and built this release from the resulting branch history.
+
 ## v0.5.1-passport-td - 2026-12-07
 
 - Manual clock setup now uses the Settings controls. Select a field with Up or Down, press OK to edit and confirm it, then select Save Time.
