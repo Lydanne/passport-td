@@ -12,6 +12,12 @@
 
 ## Unreleased
 
+## v0.3.0-passport-td - 2026-12-07
+
+- Added recording protection, enabled by default. Home screen entries must be at least 60 seconds apart. Turn protection off in Settings to record consecutive entries.
+- Updated Settings so OK opens the highlighted item for editing. Use Up and Down to adjust it, then press OK to confirm and return to the list.
+- Put bottom key hints on one line. The hold-to-return hint appears when it fits alongside the main controls.
+
 ## v0.2.0-passport-td - 2026-12-07
 
 - Added Clear Records in Settings. The confirmation screen shows the entry count and starts on Cancel.
