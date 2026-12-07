@@ -213,6 +213,33 @@ movement_day_stats_t movement_day_stats(const movement_log_t *log, int day)
     return result;
 }
 
+movement_hour_reference_t movement_next_hour_reference(const movement_log_t *log, uint32_t now)
+{
+    movement_hour_reference_t result = {.hour = now % MOVEMENT_DAY / MOVEMENT_HOUR + 1};
+    if (result.hour == MOVEMENT_HOURS_PER_DAY) {
+        return result;
+    }
+
+    int today = (int)(now / MOVEMENT_DAY);
+    bool matched[MOVEMENT_REFERENCE_LOOKBACK_DAYS] = {0};
+    unsigned total = 0;
+    for (unsigned i = 0; i < log->count; ++i) {
+        uint32_t stamp = newest_first(log, i);
+        int age = today - (int)(stamp / MOVEMENT_DAY);
+        if (age <= 0 || age > MOVEMENT_REFERENCE_LOOKBACK_DAYS ||
+            stamp % MOVEMENT_DAY / MOVEMENT_HOUR != result.hour) {
+            continue;
+        }
+        ++total;
+        result.recorded_days += !matched[age - 1];
+        matched[age - 1] = true;
+    }
+    if (result.recorded_days >= MOVEMENT_REFERENCE_MIN_DAYS) {
+        result.mean_tenths = (total * 10 + result.recorded_days / 2) / result.recorded_days;
+    }
+    return result;
+}
+
 bool movement_adjacent_day(const movement_log_t *log, int day, int direction, int *result)
 {
     bool found = false;

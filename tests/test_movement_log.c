@@ -72,6 +72,41 @@ static void test_aggregates(void)
     assert(movement_day_stats(&log, today).total == 3);
 }
 
+static void test_next_hour_reference(void)
+{
+    movement_log_t log = {0};
+    uint32_t now = date(2026, 12, 7, 12, 42, 0);
+    uint32_t hour_start = date(2026, 12, 7, 13, 0, 0);
+    movement_hour_reference_t reference = movement_next_hour_reference(&log, now);
+    assert(reference.hour == 13 && reference.recorded_days == 0 && reference.mean_tenths == 0);
+
+    assert(movement_log_append(&log, hour_start - MOVEMENT_DAY));
+    assert(movement_log_append(&log, hour_start - MOVEMENT_DAY));
+    assert(movement_log_append(&log, hour_start - MOVEMENT_REFERENCE_LOOKBACK_DAYS * MOVEMENT_DAY));
+    reference = movement_next_hour_reference(&log, now);
+    assert(reference.recorded_days == 2 && reference.mean_tenths == 0);
+
+    for (unsigned i = 0; i < 5; ++i) {
+        assert(movement_log_append(&log, hour_start - 5 * MOVEMENT_DAY + i));
+    }
+    assert(movement_log_append(&log, hour_start - (MOVEMENT_REFERENCE_LOOKBACK_DAYS + 1) * MOVEMENT_DAY));
+    assert(movement_log_append(&log, hour_start - 2 * MOVEMENT_DAY - 1));
+    assert(movement_log_append(&log, hour_start - 2 * MOVEMENT_DAY + MOVEMENT_HOUR));
+    assert(movement_log_append(&log, hour_start));
+    assert(movement_log_append(&log, hour_start + MOVEMENT_DAY));
+    reference = movement_next_hour_reference(&log, now);
+    assert(reference.recorded_days == 3 && reference.mean_tenths == 27);
+
+    reference = movement_next_hour_reference(&log, date(2026, 12, 7, 22, 59, 59));
+    assert(reference.hour == 23);
+    reference = movement_next_hour_reference(&log, date(2026, 12, 7, 23, 0, 0));
+    assert(reference.hour == MOVEMENT_HOURS_PER_DAY && reference.recorded_days == 0);
+    reference = movement_next_hour_reference(&log, date(2026, 12, 8, 0, 0, 0));
+    assert(reference.hour == 1);
+    reference = movement_next_hour_reference(&log, 0);
+    assert(reference.hour == 1 && reference.recorded_days == 0);
+}
+
 static void test_capacity_and_restart(void)
 {
     static movement_log_t log;
@@ -124,6 +159,7 @@ int main(void)
 {
     test_calendar();
     test_aggregates();
+    test_next_hour_reference();
     test_capacity_and_restart();
     test_bad_restore();
     puts("Movement log tests: PASS");

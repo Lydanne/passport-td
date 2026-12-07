@@ -11,6 +11,9 @@
 #define STORE_PARTITION "movement"
 #define STORE_NAMESPACE "journal_v1"
 #define IMPORT_KEY "pending_import"
+#define SETTINGS_KEY "settings"
+
+enum { SETTINGS_VERSION = 1 };
 
 typedef struct {
     uint32_t before;
@@ -160,6 +163,48 @@ esp_err_t movement_store_get_clock(uint32_t *stamp)
 esp_err_t movement_store_set_clock(uint32_t stamp)
 {
     esp_err_t error = nvs_set_u32(s_store, "clock", stamp);
+    return error == ESP_OK ? nvs_commit(s_store) : error;
+}
+
+static bool settings_valid(movement_settings_t settings)
+{
+    return (settings.theme == MOVEMENT_THEME_PINK || settings.theme == MOVEMENT_THEME_DARK) &&
+           settings.volume <= 100 && settings.brightness >= MOVEMENT_BRIGHTNESS_MIN &&
+           settings.brightness <= 100;
+}
+
+esp_err_t movement_store_get_settings(movement_settings_t *settings)
+{
+    *settings = (movement_settings_t)MOVEMENT_SETTINGS_DEFAULT;
+    uint32_t value;
+    esp_err_t error = nvs_get_u32(s_store, SETTINGS_KEY, &value);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
+    movement_settings_t decoded = {
+        .theme = (movement_theme_t)((value >> 16) & 0xff),
+        .volume = (uint8_t)(value >> 8),
+        .brightness = (uint8_t)value,
+    };
+    if ((value >> 24) != SETTINGS_VERSION || !settings_valid(decoded)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *settings = decoded;
+    return ESP_OK;
+}
+
+esp_err_t movement_store_set_settings(movement_settings_t settings)
+{
+    if (!settings_valid(settings)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    // Version, theme, volume and brightness are committed together as a scalar.
+    uint32_t value = (uint32_t)SETTINGS_VERSION << 24 | (uint32_t)settings.theme << 16 |
+                     (uint32_t)settings.volume << 8 | settings.brightness;
+    esp_err_t error = nvs_set_u32(s_store, SETTINGS_KEY, value);
     return error == ESP_OK ? nvs_commit(s_store) : error;
 }
 

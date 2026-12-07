@@ -9,9 +9,12 @@ enum {
     MOVEMENT_LAST_YEAR = 2099,
     MOVEMENT_DAY = 86400,
     MOVEMENT_HOUR = 3600,
+    MOVEMENT_HOURS_PER_DAY = MOVEMENT_DAY / MOVEMENT_HOUR,
     MOVEMENT_WEEK_DAYS = 7,
     MOVEMENT_CAPACITY = 4096,
     MOVEMENT_HISTORY_ROWS = 6,
+    MOVEMENT_REFERENCE_LOOKBACK_DAYS = 14,
+    MOVEMENT_REFERENCE_MIN_DAYS = 3,
 };
 
 typedef struct {
@@ -59,14 +62,21 @@ typedef struct {
 } movement_week_stats_t;
 
 typedef struct {
-    unsigned hours[24];
+    unsigned hours[MOVEMENT_HOURS_PER_DAY];
     unsigned total;
     uint32_t first, last;
 } movement_day_stats_t;
 
+typedef struct {
+    unsigned hour, recorded_days, mean_tenths;
+} movement_hour_reference_t;
+
 movement_home_stats_t movement_home_stats(const movement_log_t *log, uint32_t now);
 movement_week_stats_t movement_week_stats(const movement_log_t *log, int end_day);
 movement_day_stats_t movement_day_stats(const movement_log_t *log, int day);
+// The next whole hour today, or MOVEMENT_HOURS_PER_DAY after 23:00.
+// Average only preceding dates with entries in that hour, once enough dates match.
+movement_hour_reference_t movement_next_hour_reference(const movement_log_t *log, uint32_t now);
 
 // Find the closest recorded day in the given direction, skipping empty days.
 bool movement_adjacent_day(const movement_log_t *log, int day, int direction, int *result);

@@ -13,6 +13,8 @@ static uint64_t flash_records[MOVEMENT_CAPACITY];
 static uint8_t flash_marker[8];
 static bool marker_present;
 static uint32_t flash_clock;
+static uint32_t flash_settings;
+static bool settings_present, fail_settings_write;
 static int writes_before_failure = -1;
 static bool fail_erase_marker, fail_erase_record, fail_commit_after_marker, marker_erased;
 
@@ -71,14 +73,31 @@ esp_err_t nvs_set_u64(nvs_handle_t handle, const char *key, uint64_t value)
 
 esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
 {
-    assert(handle == 1 && !strcmp(key, "clock"));
+    assert(handle == 1);
+    if (!strcmp(key, "settings")) {
+        if (!settings_present) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        *value = flash_settings;
+        return ESP_OK;
+    }
+    assert(!strcmp(key, "clock"));
     *value = flash_clock;
     return ESP_OK;
 }
 
 esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 {
-    assert(handle == 1 && !strcmp(key, "clock"));
+    assert(handle == 1);
+    if (!strcmp(key, "settings")) {
+        if (fail_settings_write) {
+            return ESP_FAIL;
+        }
+        flash_settings = value;
+        settings_present = true;
+        return ESP_OK;
+    }
+    assert(!strcmp(key, "clock"));
     flash_clock = value;
     return ESP_OK;
 }
@@ -229,9 +248,49 @@ static void test_wraparound_preserves_existing_slots(void)
     assert(log.slots[movement_slot(log.last_sequence)] == incoming[1] + 1);
 }
 
+static void test_settings_persistence(void)
+{
+    const movement_settings_t defaults = MOVEMENT_SETTINGS_DEFAULT;
+    movement_settings_t settings = {0};
+    assert(movement_store_get_settings(&settings) == ESP_OK && !settings_present);
+    assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
+           settings.brightness == defaults.brightness);
+
+    const unsigned entry_count = log.count;
+    const uint32_t last_sequence = log.last_sequence;
+    movement_settings_t saved = {MOVEMENT_THEME_DARK, 0, MOVEMENT_BRIGHTNESS_MIN};
+    assert(movement_store_set_settings(saved) == ESP_OK && settings_present);
+    assert(reboot() == ESP_OK && log.count == entry_count && log.last_sequence == last_sequence);
+    assert(movement_store_get_settings(&settings) == ESP_OK);
+    assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 0 &&
+           settings.brightness == MOVEMENT_BRIGHTNESS_MIN);
+    uint32_t clock;
+    assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
+
+    uint32_t original = flash_settings;
+    assert(movement_store_set_settings((movement_settings_t){MOVEMENT_THEME_PINK, 101, 65}) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){MOVEMENT_THEME_DARK, 60, 0}) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){(movement_theme_t)2, 60, 65}) == ESP_ERR_INVALID_ARG);
+    assert(flash_settings == original);
+
+    fail_settings_write = true;
+    assert(movement_store_set_settings(defaults) == ESP_FAIL && flash_settings == original);
+    fail_settings_write = false;
+
+    flash_settings = original & UINT32_C(0x00ffffff);
+    assert(reboot() == ESP_OK && log.count == entry_count);
+    assert(movement_store_get_settings(&settings) == ESP_ERR_INVALID_STATE);
+    assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
+           settings.brightness == defaults.brightness);
+    assert(movement_store_set_settings((movement_settings_t){MOVEMENT_THEME_PINK, 100, 100}) == ESP_OK);
+    assert(reboot() == ESP_OK && movement_store_get_settings(&settings) == ESP_OK);
+    assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 100 && settings.brightness == 100);
+}
+
 int main(void)
 {
     test_atomic_import();
+    test_settings_persistence();
     test_wraparound_preserves_existing_slots();
-    puts("Movement storage import, interruption recovery and wraparound: PASS");
+    puts("Movement storage settings, import, interruption recovery and wraparound: PASS");
 }
