@@ -12,6 +12,10 @@
 
 ## Unreleased
 
+## v0.5.1-passport-td - 2026-12-07
+
+- Manual clock setup now uses the Settings controls. Select a field with Up or Down, press OK to edit and confirm it, then select Save Time.
+
 ## v0.5.0-passport-td - 2026-12-07
 
 - Added separate hourly and daily reference counts in Settings. Both are off by default and stay on the device after saving.
