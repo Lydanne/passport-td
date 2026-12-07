@@ -286,7 +286,7 @@ static void draw_history(const movement_view_t *view)
     heading("历史记录", view->battery);
     if (!view->day.total) {
         LEFT(18, 59, 204, MUTED, "暂无记录");
-        footer("长按中键返回", NULL);
+        footer(view->store_ready ? "长按下键备份" : "存储异常，请重启", "长按中键返回");
         return;
     }
     date_line(view->selected_day);
@@ -295,7 +295,66 @@ static void draw_history(const movement_view_t *view)
     count_text(28, 117, view->day.total, true);
     box(16, 200, 208, 56, 8, SHEET);
     first_and_last(&view->day, 205, 230);
-    footer("上旧下新  按日期浏览", "中键明细  长按返回");
+    footer("上旧下新  中键明细",
+           view->store_ready ? "长按：下备份 / 中返回" : "长按中键返回");
+}
+
+static void draw_backup(const movement_view_t *view)
+{
+    heading("记录备份", view->battery);
+    switch (view->backup) {
+    case MOVEMENT_BACKUP_ONLINE: {
+        box(16, 79, 208, 126, 10, ROSE);
+        LEFT(27, 87, 186, MUTED, "热点名称");
+        LEFT(27, 110, 186, INK, "%s", view->backup_network.ssid);
+        LEFT(27, 141, 186, MUTED, "热点密码");
+        LEFT(27, 164, 186, INK, "%s", view->backup_network.password);
+        LEFT(18, 215, 204, MUTED, "浏览器打开");
+        LEFT(18, 237, 204, INK, "http://" MOVEMENT_TRANSFER_HOST);
+        box(18, 268, 204, 1, 0, GRID);
+        if (view->backup_seconds) {
+            CENTER(18, 275, 204, INK, "热点剩余 %u 秒", view->backup_seconds);
+        } else {
+            CENTER(18, 275, 204, INK, "正在结束传输");
+        }
+        CENTER(18, 296, 204, MUTED, "长按中键关闭");
+        return;
+    }
+    case MOVEMENT_BACKUP_CONFIRM:
+        box(16, 89, 208, 93, 10, ROSE);
+        CENTER(18, 106, 204, INK, "可导入 %u 笔", view->backup_count);
+        CENTER(18, 139, 204, MUTED, "保留已有记录");
+        action("中键确认导入", true);
+        CENTER(18, 296, 204, MUTED, "长按中键取消");
+        return;
+    case MOVEMENT_BACKUP_SAVED:
+        CENTER(18, 108, 204, ACCENT, "已导入 %u 笔", view->backup_count);
+        break;
+    case MOVEMENT_BACKUP_CLOSING:
+        CENTER(18, 108, 204, MUTED, "正在关闭热点");
+        return;
+    case MOVEMENT_BACKUP_SAVING:
+        CENTER(18, 108, 204, MUTED, "正在保存记录");
+        return;
+    case MOVEMENT_BACKUP_SENT:
+        CENTER(18, 108, 204, ACCENT, "备份已发送");
+        break;
+    case MOVEMENT_BACKUP_NO_CHANGES:
+        CENTER(18, 108, 204, MUTED, "没有新的记录");
+        break;
+    case MOVEMENT_BACKUP_FULL:
+        CENTER(18, 108, 204, ACCENT, "空间不足，未导入");
+        break;
+    case MOVEMENT_BACKUP_TIMEOUT:
+        CENTER(18, 108, 204, MUTED, "热点已超时关闭");
+        break;
+    case MOVEMENT_BACKUP_FAILED:
+        CENTER(18, 108, 204, ACCENT, "备份操作失败");
+        break;
+    case MOVEMENT_BACKUP_CANCELLED:
+        break;
+    }
+    footer("长按中键返回", NULL);
 }
 
 static void draw_times(const movement_view_t *view)
@@ -382,6 +441,7 @@ void movement_ui_draw(const movement_view_t *view)
     case MOVEMENT_MENU: draw_menu(view); break;
     case MOVEMENT_CLOCK: draw_clock(view); break;
     case MOVEMENT_UNDO: draw_undo(view); break;
+    case MOVEMENT_BACKUP: draw_backup(view); break;
     }
     for (unsigned i = s_box_count; i < sizeof(s_boxes) / sizeof(*s_boxes) && s_boxes[i]; ++i) {
         lv_obj_add_flag(s_boxes[i], LV_OBJ_FLAG_HIDDEN);

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>胎动记录备份</title>
+  <style>
+    body {
+      margin: 2rem auto;
+      padding: 0 1rem;
+      max-width: 28rem;
+      font: 1rem system-ui;
+      background: #fff6f1;
+      color: #382334;
+    }
+    section { padding: 1rem; margin: 1rem 0; border-radius: 1rem; background: #fffdfa; }
+    h2 { font-size: 1.125rem; margin: 0 0 .75rem; }
+    a, button {
+      display: inline-block;
+      padding: .65rem .9rem;
+      border: 0;
+      border-radius: .5rem;
+      background: #842b48;
+      color: white;
+      font: inherit;
+    }
+    button:disabled { opacity: .65; }
+    input { display: block; margin: .8rem 0; max-width: 100%; }
+    #result { min-height: 2.5em; }
+  </style>
+</head>
+<body>
+  <h1>胎动记录备份</h1>
+  <section>
+    <h2>导出</h2>
+    <a href="/backup" download>下载备份</a>
+  </section>
+  <section>
+    <h2>导入</h2>
+    <label for="file">选择 .tdbak 备份文件</label>
+    <input id="file" type="file" accept=".tdbak,application/octet-stream">
+    <button id="upload" type="button">发送到设备</button>
+    <p id="result" role="status" aria-live="polite"></p>
+  </section>
+  <script>
+    const file = document.querySelector('#file');
+    const button = document.querySelector('#upload');
+    const result = document.querySelector('#result');
+
+    button.onclick = async () => {
+      if (!file.files.length) {
+        result.textContent = '请先选择备份文件';
+        return;
+      }
+      button.disabled = true;
+      result.textContent = '正在发送…';
+      try {
+        const response = await fetch('/restore', {
+          method: 'POST',
+          body: file.files[0],
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Passport-Transfer': '1',
+          },
+        });
+        result.textContent = await response.text();
+        button.disabled = response.ok;
+      } catch {
+        result.textContent = '连接中断，请查看设备是否收到备份';
+        button.disabled = false;
+      }
+    };
+  </script>
+</body>
+</html>

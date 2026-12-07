@@ -83,6 +83,14 @@ run_static_checks() {
         tests/test_movement_idle.c main/movement_idle.c \
         -o "${test_dir}/test_movement_idle"
     "${test_dir}/test_movement_idle"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_movement_backup.c main/movement_backup.c main/movement_log.c \
+        -o "${test_dir}/test_movement_backup"
+    "${test_dir}/test_movement_backup"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain -Itests/movement_stubs -Itests/bsp_stubs \
+        tests/test_movement_store.c main/movement_store.c main/movement_log.c \
+        -o "${test_dir}/test_movement_store"
+    "${test_dir}/test_movement_store"
     python3 tools/build_movement_fonts.py --check
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_ui_pixel_math.c main/ui_pixel_math.c \

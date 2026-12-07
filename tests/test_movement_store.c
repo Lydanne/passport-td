@@ -1,0 +1,237 @@
+#include "movement_store.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "freertos/task.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static movement_log_t log;
+static uint64_t flash_records[MOVEMENT_CAPACITY];
+static uint8_t flash_marker[8];
+static bool marker_present;
+static uint32_t flash_clock;
+static int writes_before_failure = -1;
+static bool fail_erase_marker, fail_erase_record, fail_commit_after_marker, marker_erased;
+
+static struct mock_nvs_iterator {
+    unsigned slot;
+} iterator_storage;
+
+static unsigned slot_for_key(const char *key)
+{
+    assert(key[0] == 'f' && strlen(key) == 4);
+    unsigned slot = (unsigned)strtoul(key + 1, NULL, 16);
+    assert(slot < MOVEMENT_CAPACITY);
+    return slot;
+}
+
+void vTaskDelay(TickType_t ticks)
+{
+    assert(ticks == 1);
+}
+
+esp_err_t nvs_flash_init_partition(const char *partition)
+{
+    assert(!strcmp(partition, "movement"));
+    return ESP_OK;
+}
+
+esp_err_t nvs_open_from_partition(const char *partition, const char *name, int mode,
+                                  nvs_handle_t *handle)
+{
+    assert(!strcmp(partition, "movement") && !strcmp(name, "journal_v1") && mode == NVS_READWRITE);
+    *handle = 1;
+    return ESP_OK;
+}
+
+void nvs_close(nvs_handle_t handle) { assert(handle == 1); }
+
+esp_err_t nvs_get_u64(nvs_handle_t handle, const char *key, uint64_t *value)
+{
+    assert(handle == 1);
+    *value = flash_records[slot_for_key(key)];
+    return *value ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+}
+
+esp_err_t nvs_set_u64(nvs_handle_t handle, const char *key, uint64_t value)
+{
+    assert(handle == 1);
+    if (writes_before_failure == 0) {
+        return ESP_FAIL;
+    }
+    if (writes_before_failure > 0) {
+        --writes_before_failure;
+    }
+    flash_records[slot_for_key(key)] = value;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
+{
+    assert(handle == 1 && !strcmp(key, "clock"));
+    *value = flash_clock;
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
+{
+    assert(handle == 1 && !strcmp(key, "clock"));
+    flash_clock = value;
+    return ESP_OK;
+}
+
+esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t *size)
+{
+    assert(handle == 1 && !strcmp(key, "pending_import") && *size == sizeof(flash_marker));
+    if (!marker_present) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    memcpy(data, flash_marker, *size);
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *data, size_t size)
+{
+    assert(handle == 1 && !strcmp(key, "pending_import") && size == sizeof(flash_marker));
+    memcpy(flash_marker, data, size);
+    marker_present = true;
+    marker_erased = false;
+    return ESP_OK;
+}
+
+esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
+{
+    assert(handle == 1);
+    if (!strcmp(key, "pending_import")) {
+        if (fail_erase_marker) {
+            return ESP_FAIL;
+        }
+        marker_present = false;
+        marker_erased = true;
+        return ESP_OK;
+    }
+    if (fail_erase_record) {
+        return ESP_FAIL;
+    }
+    flash_records[slot_for_key(key)] = 0;
+    return ESP_OK;
+}
+
+esp_err_t nvs_commit(nvs_handle_t handle)
+{
+    assert(handle == 1);
+    return fail_commit_after_marker && marker_erased ? ESP_FAIL : ESP_OK;
+}
+
+static esp_err_t iterate_from(unsigned first, nvs_iterator_t *iterator)
+{
+    for (unsigned slot = first; slot < MOVEMENT_CAPACITY; ++slot) {
+        if (flash_records[slot]) {
+            iterator_storage.slot = slot;
+            *iterator = &iterator_storage;
+            return ESP_OK;
+        }
+    }
+    *iterator = NULL;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+
+esp_err_t nvs_entry_find_in_handle(nvs_handle_t handle, int type, nvs_iterator_t *iterator)
+{
+    assert(handle == 1 && type == NVS_TYPE_U64);
+    return iterate_from(0, iterator);
+}
+
+esp_err_t nvs_entry_next(nvs_iterator_t *iterator)
+{
+    return iterate_from((*iterator)->slot + 1, iterator);
+}
+
+esp_err_t nvs_entry_info(nvs_iterator_t iterator, nvs_entry_info_t *entry)
+{
+    snprintf(entry->key, sizeof(entry->key), "f%03x", iterator->slot);
+    return ESP_OK;
+}
+
+void nvs_release_iterator(nvs_iterator_t iterator) { (void)iterator; }
+
+static esp_err_t reboot(void)
+{
+    log = (movement_log_t){0};
+    return movement_store_open(&log);
+}
+
+static void test_atomic_import(void)
+{
+    assert(reboot() == ESP_OK);
+    assert(movement_store_append(&log, 20) == ESP_OK);
+    assert(movement_store_set_clock(100) == ESP_OK);
+    const uint32_t incoming[] = {50, 50, 15};
+
+    writes_before_failure = 1;
+    assert(movement_store_import(&log, incoming, 3) == ESP_FAIL);
+    assert(marker_present && flash_records[movement_slot(2)] && log.count == 1);
+
+    // A second power interruption during rollback must keep the old history available.
+    fail_erase_record = true;
+    assert(reboot() == ESP_FAIL && marker_present && log.count == 1);
+    fail_erase_record = false;
+    writes_before_failure = -1;
+    assert(reboot() == ESP_OK && !marker_present && log.count == 1);
+    assert(!flash_records[movement_slot(2)]);
+
+    fail_erase_marker = true;
+    assert(movement_store_import(&log, incoming, 3) == ESP_FAIL);
+    assert(marker_present && log.count == 1);
+    fail_erase_marker = false;
+    assert(reboot() == ESP_OK && !marker_present && log.count == 1);
+
+    assert(movement_store_import(&log, incoming, 3) == ESP_OK);
+    assert(reboot() == ESP_OK && log.count == 4 && log.last_sequence == 4);
+    const uint32_t expected[] = {20, 50, 50, 15};
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(log.slots[movement_slot(i + 1)] == expected[i] + 1);
+    }
+    uint32_t stamp;
+    assert(movement_store_get_clock(&stamp) == ESP_OK && stamp == 100);
+
+    fail_commit_after_marker = true;
+    assert(movement_store_import(&log, incoming, 3) == ESP_FAIL);
+    assert(!marker_present && log.count == 4);
+    fail_commit_after_marker = false;
+    assert(reboot() == ESP_OK && log.count == 7);
+}
+
+static void test_wraparound_preserves_existing_slots(void)
+{
+    for (uint32_t i = 0; i < MOVEMENT_CAPACITY + 3; ++i) {
+        assert(movement_store_append(&log, i) == ESP_OK);
+    }
+    const uint32_t incoming[] = {500, 600, 700};
+    assert(movement_store_import(&log, incoming, 1) == ESP_ERR_INVALID_SIZE);
+    assert(!marker_present);
+    assert(movement_store_undo(&log) == ESP_OK);
+    assert(movement_store_undo(&log) == ESP_OK);
+
+    uint32_t before = log.last_sequence;
+    uint32_t oldest = before - log.count + 1;
+    uint64_t oldest_value = flash_records[movement_slot(oldest)];
+    writes_before_failure = 1;
+    assert(movement_store_import(&log, incoming, 2) == ESP_FAIL);
+    writes_before_failure = -1;
+    assert(reboot() == ESP_OK && log.last_sequence == before && log.count == MOVEMENT_CAPACITY - 2);
+    assert(flash_records[movement_slot(oldest)] == oldest_value);
+    assert(movement_store_import(&log, incoming, 2) == ESP_OK);
+    assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY);
+    assert(log.slots[movement_slot(log.last_sequence)] == incoming[1] + 1);
+}
+
+int main(void)
+{
+    test_atomic_import();
+    test_wraparound_preserves_existing_slots();
+    puts("Movement storage import, interruption recovery and wraparound: PASS");
+}

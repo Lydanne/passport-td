@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static contracts for the deep-sleep key-wake guard wiring in main.c."""
+"""Static contracts for demo and movement assistant wake paths."""
 
 from pathlib import Path
 import re
@@ -41,6 +41,15 @@ class KeyWakeGuardWiringTest(unittest.TestCase):
         body = function_body(self.main, "on_key")
         self.assertIn("key_guard_consume(", body)
         self.assertLess(body.index("key_guard_consume("), body.index("!s_input_ready"))
+
+
+class MovementWakeWiringTest(unittest.TestCase):
+    def test_full_frame_wake_refresh_runs_in_lvgl_task(self) -> None:
+        source = read("main/movement_app.c")
+        self.assertIsNone(re.search(r"\blv_refr_now\s*\(", source),
+                          "Synchronous rendering uses the movement app task's stack")
+        self.assertIn("lv_obj_invalidate(", function_body(source, "refresh_view"))
+        self.assertIn("LV_EVENT_REFR_READY", function_body(source, "app_main"))
 
 
 if __name__ == "__main__":

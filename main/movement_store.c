@@ -10,6 +10,12 @@
 
 #define STORE_PARTITION "movement"
 #define STORE_NAMESPACE "journal_v1"
+#define IMPORT_KEY "pending_import"
+
+typedef struct {
+    uint32_t before;
+    uint32_t count;
+} pending_import_t;
 
 static nvs_handle_t s_store;
 
@@ -19,7 +25,7 @@ static void record_key(char key[5], uint32_t sequence)
 }
 
 static esp_err_t restore_record(movement_log_t *log, movement_restore_t *restore,
-                                const nvs_entry_info_t *entry)
+                                const nvs_entry_info_t *entry, const pending_import_t *pending)
 {
     uint64_t value;
     esp_err_t error = nvs_get_u64(s_store, entry->key, &value);
@@ -33,8 +39,58 @@ static esp_err_t restore_record(movement_log_t *log, movement_restore_t *restore
     }
     char key[5];
     record_key(key, sequence);
-    return strcmp(key, entry->key) == 0 && movement_restore_add(log, restore, sequence, stamp)
-           ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (strcmp(key, entry->key) != 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (pending->count && sequence > pending->before) {
+        return sequence - pending->before <= pending->count ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    return movement_restore_add(log, restore, sequence, stamp) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t read_pending_import(pending_import_t *pending)
+{
+    size_t size = sizeof(*pending);
+    esp_err_t error = nvs_get_blob(s_store, IMPORT_KEY, pending, &size);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
+    return size == sizeof(*pending) && pending->count && pending->count <= MOVEMENT_CAPACITY &&
+           pending->count <= UINT32_MAX - pending->before ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t erase_pending_import(void)
+{
+    esp_err_t error = nvs_erase_key(s_store, IMPORT_KEY);
+    return error == ESP_OK ? nvs_commit(s_store) : error;
+}
+
+static esp_err_t rollback_import(const pending_import_t *pending)
+{
+    for (uint32_t i = 0; i < pending->count; ++i) {
+        uint32_t sequence = pending->before + 1 + i;
+        char key[5];
+        uint64_t value;
+        record_key(key, sequence);
+        esp_err_t error = nvs_get_u64(s_store, key, &value);
+        if (error == ESP_OK) {
+            if ((value >> 32) != sequence) {
+                return ESP_ERR_INVALID_STATE;
+            }
+            error = nvs_erase_key(s_store, key);
+        }
+        if (error != ESP_OK && error != ESP_ERR_NVS_NOT_FOUND) {
+            return error;
+        }
+        if ((i + 1) % 32 == 0) {
+            vTaskDelay(1);
+        }
+    }
+    esp_err_t error = nvs_commit(s_store);
+    return error == ESP_OK ? erase_pending_import() : error;
 }
 
 esp_err_t movement_store_open(movement_log_t *log)
@@ -48,26 +104,44 @@ esp_err_t movement_store_open(movement_log_t *log)
         return error;
     }
 
+    pending_import_t pending = {0};
+    error = read_pending_import(&pending);
+    if (error != ESP_OK) {
+        nvs_close(s_store);
+        return error;
+    }
+
     movement_restore_t restore = {0};
     nvs_iterator_t iterator = NULL;
+    unsigned scanned = 0;
     error = nvs_entry_find_in_handle(s_store, NVS_TYPE_U64, &iterator);
     while (error == ESP_OK) {
         nvs_entry_info_t entry;
         error = nvs_entry_info(iterator, &entry);
         if (error == ESP_OK) {
-            error = restore_record(log, &restore, &entry);
+            error = restore_record(log, &restore, &entry, &pending);
         }
         if (error != ESP_OK) {
             break;
         }
-        if (restore.count % 32 == 0) {
+        if (++scanned % 32 == 0) {
             vTaskDelay(1);
         }
         error = nvs_entry_next(&iterator);
     }
     nvs_release_iterator(iterator);
     if (error == ESP_ERR_NVS_NOT_FOUND && movement_restore_finish(log, &restore)) {
-        return ESP_OK;
+        if (!pending.count) {
+            return ESP_OK;
+        }
+        if (log->last_sequence == pending.before && pending.count <= MOVEMENT_CAPACITY - log->count) {
+            error = rollback_import(&pending);
+            if (error != ESP_OK) {
+                // Retain the restored history for viewing, while disabling writes.
+                nvs_close(s_store);
+            }
+            return error;
+        }
     }
     memset(log, 0, sizeof(*log));
     nvs_close(s_store);
@@ -89,21 +163,66 @@ esp_err_t movement_store_set_clock(uint32_t stamp)
     return error == ESP_OK ? nvs_commit(s_store) : error;
 }
 
+static esp_err_t write_record(uint32_t sequence, uint32_t stamp)
+{
+    char key[5];
+    record_key(key, sequence);
+    // Slot, sequence and timestamp change in a single NVS scalar write.
+    return nvs_set_u64(s_store, key, (uint64_t)sequence << 32 | stamp);
+}
+
 esp_err_t movement_store_append(movement_log_t *log, uint32_t stamp)
 {
     if (log->last_sequence == UINT32_MAX || !movement_stamp_valid(stamp)) {
         return ESP_ERR_INVALID_STATE;
     }
-    uint32_t sequence = log->last_sequence + 1;
-    char key[5];
-    record_key(key, sequence);
-    // Slot, sequence and timestamp change in a single NVS scalar write.
-    esp_err_t error = nvs_set_u64(s_store, key, (uint64_t)sequence << 32 | stamp);
+    esp_err_t error = write_record(log->last_sequence + 1, stamp);
     if (error == ESP_OK) {
         error = nvs_commit(s_store);
     }
     if (error == ESP_OK) {
         movement_log_append(log, stamp);
+    }
+    return error;
+}
+
+esp_err_t movement_store_import(movement_log_t *log, const uint32_t *stamps, unsigned count)
+{
+    if (count > MOVEMENT_CAPACITY - log->count || count > UINT32_MAX - log->last_sequence) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        if (!movement_stamp_valid(stamps[i])) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (!count) {
+        return ESP_OK;
+    }
+
+    // The marker keeps the staged slots invisible until the whole batch is
+    // durable. A reset before that point rolls back only these unused slots.
+    pending_import_t pending = {.before = log->last_sequence, .count = count};
+    esp_err_t error = nvs_set_blob(s_store, IMPORT_KEY, &pending, sizeof(pending));
+    if (error == ESP_OK) {
+        error = nvs_commit(s_store);
+    }
+    for (unsigned i = 0; error == ESP_OK && i < count; ++i) {
+        error = write_record(pending.before + 1 + i, stamps[i]);
+        if ((i + 1) % 32 == 0) {
+            vTaskDelay(1);
+        }
+    }
+    if (error == ESP_OK) {
+        error = nvs_commit(s_store);
+    }
+    if (error == ESP_OK) {
+        error = erase_pending_import();
+    }
+    if (error == ESP_OK) {
+        for (unsigned i = 0; i < count; ++i) {
+            movement_log_append(log, stamps[i]);
+        }
     }
     return error;
 }

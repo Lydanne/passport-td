@@ -1,10 +1,13 @@
+#include "movement_backup.h"
 #include "movement_idle.h"
 #include "movement_log.h"
 #include "movement_store.h"
+#include "movement_transfer.h"
 #include "movement_ui.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "bsp_battery.h"
 #include "bsp_button.h"
@@ -39,12 +42,16 @@ typedef struct {
 static const char *const TAG = "movement";
 static QueueHandle_t s_input;
 static atomic_bool s_input_lost;
+static atomic_bool s_wake_redraw_pending;
 static movement_log_t s_log;
 static movement_view_t s_view = {.battery = -1};
 static uint32_t s_clock_seed, s_clock_start;
 static int64_t s_clock_started_at, s_notice_until;
 static int s_week_end, s_week_first, s_week_latest;
 static bool s_clock_from_menu;
+static uint32_t *s_pending_stamps;
+static movement_backup_view_t s_after_close;
+static int64_t s_close_retry_at;
 
 static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *context)
 {
@@ -138,6 +145,122 @@ static void change_recorded_day(int direction)
     }
 }
 
+static bool transfer_keeps_screen_on(void)
+{
+    return s_view.page == MOVEMENT_BACKUP &&
+           (s_view.backup == MOVEMENT_BACKUP_ONLINE || s_view.backup == MOVEMENT_BACKUP_CLOSING);
+}
+
+static void close_transfer(movement_backup_view_t result)
+{
+    unsigned received = 0;
+    uint32_t **upload = result == MOVEMENT_BACKUP_CONFIRM ? &s_pending_stamps : NULL;
+    esp_err_t error = movement_transfer_stop(upload, &received);
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "Backup cleanup failed: %s", esp_err_to_name(error));
+        s_view.backup = MOVEMENT_BACKUP_CLOSING;
+        s_after_close = result;
+        s_close_retry_at = esp_timer_get_time() + SECOND_US;
+        return;
+    }
+
+    s_view.backup_network = (movement_transfer_network_t){0};
+    s_view.backup = result;
+    if (result == MOVEMENT_BACKUP_CANCELLED) {
+        s_view.page = MOVEMENT_HISTORY;
+    } else if (result == MOVEMENT_BACKUP_CONFIRM) {
+        unsigned added;
+        movement_backup_merge_t merge = movement_backup_missing(&s_log, s_pending_stamps,
+                                                                 received, &added);
+        s_view.backup_count = added;
+        if (merge == MOVEMENT_BACKUP_MERGE_FULL) {
+            s_view.backup = MOVEMENT_BACKUP_FULL;
+        } else if (merge == MOVEMENT_BACKUP_MERGE_NO_MEMORY) {
+            s_view.backup = MOVEMENT_BACKUP_FAILED;
+        } else if (!added) {
+            s_view.backup = MOVEMENT_BACKUP_NO_CHANGES;
+        }
+        if (s_view.backup != MOVEMENT_BACKUP_CONFIRM) {
+            free(s_pending_stamps);
+            s_pending_stamps = NULL;
+        }
+    }
+}
+
+static void open_transfer(void)
+{
+    s_view.page = MOVEMENT_BACKUP;
+    s_view.backup = MOVEMENT_BACKUP_ONLINE;
+    esp_err_t error = movement_transfer_start(&s_log, &s_view.backup_network);
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "Backup startup failed: %s", esp_err_to_name(error));
+        close_transfer(MOVEMENT_BACKUP_FAILED);
+    }
+}
+
+static bool update_transfer(int64_t now)
+{
+    if (!transfer_keeps_screen_on()) {
+        return false;
+    }
+    if (s_view.backup == MOVEMENT_BACKUP_CLOSING) {
+        if (now < s_close_retry_at) {
+            return false;
+        }
+        close_transfer(s_after_close);
+        return true;
+    }
+    unsigned seconds_left;
+    movement_transfer_event_t event = movement_transfer_poll(now, &seconds_left);
+    switch (event) {
+    case MOVEMENT_TRANSFER_EXPORTED:
+        close_transfer(MOVEMENT_BACKUP_SENT);
+        return true;
+    case MOVEMENT_TRANSFER_UPLOADED:
+        close_transfer(MOVEMENT_BACKUP_CONFIRM);
+        return true;
+    case MOVEMENT_TRANSFER_EXPIRED:
+        close_transfer(MOVEMENT_BACKUP_TIMEOUT);
+        return true;
+    case MOVEMENT_TRANSFER_ACTIVE: {
+        bool changed = seconds_left != s_view.backup_seconds;
+        s_view.backup_seconds = seconds_left;
+        return changed;
+    }
+    }
+    return false;
+}
+
+static void transfer_action(key_action_t key)
+{
+    if (key.button != BSP_BTN_OK) {
+        return;
+    }
+    if (key.held) {
+        if (transfer_keeps_screen_on()) {
+            close_transfer(MOVEMENT_BACKUP_CANCELLED);
+        } else if (s_view.backup != MOVEMENT_BACKUP_SAVING) {
+            free(s_pending_stamps);
+            s_pending_stamps = NULL;
+            s_view.page = MOVEMENT_HISTORY;
+        }
+    } else if (s_view.backup == MOVEMENT_BACKUP_CONFIRM) {
+        s_view.backup = MOVEMENT_BACKUP_SAVING;
+    }
+}
+
+static void save_import(void)
+{
+    bool saved = store_result(movement_store_import(&s_log, s_pending_stamps, s_view.backup_count));
+    free(s_pending_stamps);
+    s_pending_stamps = NULL;
+    s_view.backup = saved ? MOVEMENT_BACKUP_SAVED : MOVEMENT_BACKUP_FAILED;
+    if (saved && s_view.selected_day < 0) {
+        int oldest;
+        movement_date_bounds(&s_log, &oldest, &s_view.selected_day);
+    }
+}
+
 static void home_action(key_action_t key)
 {
     uint32_t stamp;
@@ -196,6 +319,10 @@ static void handle_action(key_action_t key)
         clock_action(key);
         return;
     }
+    if (s_view.page == MOVEMENT_BACKUP) {
+        transfer_action(key);
+        return;
+    }
     if (key.button == BSP_BTN_OK && key.held) {
         if (s_view.page == MOVEMENT_TIMES) {
             s_view.page = MOVEMENT_HISTORY;
@@ -226,7 +353,9 @@ static void handle_action(key_action_t key)
         }
         break;
     case MOVEMENT_HISTORY:
-        if (key.button == BSP_BTN_OK && s_view.selected_day >= 0) {
+        if (key.button == BSP_BTN_DOWN && key.held && s_view.store_ready) {
+            open_transfer();
+        } else if (key.button == BSP_BTN_OK && s_view.selected_day >= 0) {
             s_view.history_offset = 0;
             s_view.page = MOVEMENT_TIMES;
         } else if (key.button != BSP_BTN_OK) {
@@ -264,8 +393,15 @@ static void handle_action(key_action_t key)
         break;
     case MOVEMENT_HOME:
     case MOVEMENT_CLOCK:
+    case MOVEMENT_BACKUP:
         break;
     }
+}
+
+static void on_refresh_ready(lv_event_t *event)
+{
+    (void)event;
+    atomic_store(&s_wake_redraw_pending, false);
 }
 
 static bool refresh_view(int64_t now, bool redraw, bool waking)
@@ -307,9 +443,9 @@ static bool refresh_view(int64_t now, bool redraw, bool waking)
     }
     movement_ui_draw(&s_view);
     if (waking) {
-        // Paint current data before turning the backlight on.
+        // Use the LVGL task's stack for the full-frame wake redraw.
+        atomic_store(&s_wake_redraw_pending, true);
         lv_obj_invalidate(lv_screen_active());
-        lv_refr_now(NULL);
     }
     bsp_lvgl_unlock();
     return true;
@@ -338,6 +474,7 @@ static void load_storage(void)
 
 void app_main(void)
 {
+    movement_transfer_seed();
     // Hold the APB at its normal rate so LCD backlight PWM and board buses keep their timing.
     esp_pm_config_t power = {
         .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
@@ -348,9 +485,16 @@ void app_main(void)
     if (power_error != ESP_OK) {
         ESP_LOGW(TAG, "CPU frequency scaling unavailable: %s", esp_err_to_name(power_error));
     }
-    if (bsp_display_init() != ESP_OK || !bsp_lvgl_init() || !bsp_lvgl_lock(1000)) {
+    lv_display_t *display = bsp_display_init() == ESP_OK ? bsp_lvgl_init() : NULL;
+    if (!display || !bsp_lvgl_lock(1000)) {
         ESP_LOGE(TAG, "Display initialization failed");
         return;
+    }
+    const uint32_t event_count = lv_display_get_event_count(display);
+    lv_display_add_event_cb(display, on_refresh_ready, LV_EVENT_REFR_READY, NULL);
+    const bool wait_for_refresh = lv_display_get_event_count(display) == event_count + 1;
+    if (!wait_for_refresh) {
+        ESP_LOGW(TAG, "Display refresh notification unavailable");
     }
     movement_ui_init();
     bsp_lvgl_unlock();
@@ -399,8 +543,18 @@ void app_main(void)
             }
         }
         int64_t now = esp_timer_get_time();
+        bool transfer_was_active = transfer_keeps_screen_on();
+        dirty |= update_transfer(now);
+        if (transfer_was_active && !transfer_keeps_screen_on()) {
+            now = esp_timer_get_time();
+            idle.last_input_us = now;
+        }
         if (s_view.buttons_ready) {
             movement_idle_update(&idle, now);
+        }
+        if (idle.screen == MOVEMENT_SCREEN_OFF && transfer_keeps_screen_on()) {
+            // Leave the connection details readable until the hotspot timeout.
+            idle.screen = MOVEMENT_SCREEN_DIM;
         }
         if (idle.screen == MOVEMENT_SCREEN_OFF) {
             if (previous != MOVEMENT_SCREEN_OFF) {
@@ -445,9 +599,14 @@ void app_main(void)
                 rendered_second = second;
             }
         }
-        if (waking && !dirty) {
+        if (waking && !dirty && (!wait_for_refresh || !atomic_load(&s_wake_redraw_pending))) {
             bsp_display_backlight(BRIGHT_PERCENT);
             waking = false;
+        }
+        if (!dirty && s_view.page == MOVEMENT_BACKUP && s_view.backup == MOVEMENT_BACKUP_SAVING) {
+            save_import();
+            idle.last_input_us = esp_timer_get_time();
+            dirty = true;
         }
     }
 }
