@@ -1,6 +1,7 @@
 #pragma once
 
 #include "movement_clock.h"
+#include "movement_heart.h"
 #include "movement_log.h"
 #include "movement_settings.h"
 #include "movement_transfer.h"
@@ -8,14 +9,27 @@
 typedef enum {
     MOVEMENT_HOME, MOVEMENT_TODAY, MOVEMENT_WEEK, MOVEMENT_HOURS_VIEW,
     MOVEMENT_TIMES, MOVEMENT_MENU, MOVEMENT_SETTINGS, MOVEMENT_CLEAR_RECORDS,
-    MOVEMENT_CLOCK, MOVEMENT_UNDO, MOVEMENT_BACKUP,
+    MOVEMENT_CLOCK, MOVEMENT_UNDO, MOVEMENT_BACKUP, MOVEMENT_HEART_CHECK,
+    MOVEMENT_HEART_HISTORY, MOVEMENT_HEART_DELETE,
 } movement_page_t;
 
 typedef enum {
-    MOVEMENT_MENU_UNDO, MOVEMENT_MENU_CLOCK, MOVEMENT_MENU_BACKUP, MOVEMENT_MENU_SETTINGS,
+    MOVEMENT_MENU_UNDO, MOVEMENT_MENU_CLOCK, MOVEMENT_MENU_BACKUP, MOVEMENT_MENU_HEART_CHECK,
+    MOVEMENT_MENU_SETTINGS,
 } movement_menu_item_t;
 
 enum { MOVEMENT_MENU_ITEM_COUNT = MOVEMENT_MENU_SETTINGS + 1 };
+
+typedef enum {
+    MOVEMENT_HEART_READY, MOVEMENT_HEART_LISTENING, MOVEMENT_HEART_SAVED,
+    MOVEMENT_HEART_UNSTABLE, MOVEMENT_HEART_MIC_ERROR, MOVEMENT_HEART_STOPPED,
+    MOVEMENT_HEART_DELETED, MOVEMENT_HEART_DELETE_FAILED,
+} movement_heart_view_t;
+
+typedef enum {
+    MOVEMENT_HEART_START, MOVEMENT_HEART_SHOW_HISTORY, MOVEMENT_HEART_REMOVE_ALL,
+    MOVEMENT_HEART_ACTION_COUNT,
+} movement_heart_action_t;
 
 typedef enum {
     MOVEMENT_CLEAR_CANCEL, MOVEMENT_CLEAR_ACCEPT, MOVEMENT_CLEAR_RUNNING,
@@ -40,11 +54,12 @@ typedef struct {
     movement_notice_t notice;
     bool store_ready, buttons_ready, clock_ready, has_latest;
     int battery;
-    uint32_t now, latest;
+    uint32_t now;
+    movement_record_t latest;
     unsigned record_wait_seconds;
     int selected_day, week_end;
     unsigned history_offset, history_count;
-    uint32_t history[MOVEMENT_HISTORY_ROWS];
+    movement_record_t history[MOVEMENT_HISTORY_ROWS];
     movement_menu_item_t menu_item;
     movement_settings_t settings;
     movement_settings_editor_t setting_editor;
@@ -56,6 +71,12 @@ typedef struct {
     movement_day_stats_t day;
     movement_hour_reference_t hour_reference;
     movement_backup_view_t backup;
+    movement_heart_view_t heart;
+    movement_heart_action_t heart_selected;
+    movement_heart_diagnostics_t heart_diagnostics;
+    unsigned heart_saved_bpm, heart_manual_count;
+    movement_record_t heart_history[MOVEMENT_HEART_HISTORY_ROWS];
+    unsigned heart_offset, heart_count, heart_total;
     bool phone_clock;
     char backup_ssid[MOVEMENT_TRANSFER_SSID_SIZE];
     unsigned backup_seconds, backup_count;

@@ -50,8 +50,7 @@ static atomic_int s_event;
 // These fields are immutable while serving, or published once with s_event.
 static const movement_log_t *s_log;
 static int64_t s_deadline, s_finished_at;
-static uint32_t *s_upload;
-static unsigned s_upload_count;
+static movement_backup_batch_t s_upload;
 // The HTTP task publishes this once per session using s_clock_pending.
 static movement_clock_sample_t s_phone_clock;
 
@@ -197,7 +196,12 @@ static esp_err_t import_backup(httpd_req_t *request)
     if (size < MOVEMENT_BACKUP_HEADER_SIZE || size > MOVEMENT_BACKUP_MAX_SIZE) {
         return reply_error(request, "400 Bad Request", invalid_size);
     }
-    uint8_t *data = malloc(size);
+    // Decode stamps in place, with one extra byte per entry in the same allocation.
+    unsigned capacity = (size - MOVEMENT_BACKUP_HEADER_SIZE) / 4;
+    if (capacity > MOVEMENT_CAPACITY) {
+        capacity = MOVEMENT_CAPACITY;
+    }
+    uint8_t *data = malloc(size + capacity);
     if (!data) {
         return reply_error(request, "503 Service Unavailable", out_of_memory);
     }
@@ -205,9 +209,8 @@ static esp_err_t import_backup(httpd_req_t *request)
         free(data);
         return reply_error(request, "408 Request Timeout", incomplete_file);
     }
-    unsigned count;
-    uint32_t *stamps = (uint32_t *)data;
-    if (!movement_backup_read(data, size, stamps, MOVEMENT_CAPACITY, &count)) {
+    movement_backup_batch_t upload = {.stamps = (uint32_t *)data, .automatic_bpm = data + size};
+    if (!movement_backup_read(data, size, upload.stamps, upload.automatic_bpm, capacity, &upload.count)) {
         free(data);
         return reply_error(request, "400 Bad Request", invalid_file);
     }
@@ -216,8 +219,7 @@ static esp_err_t import_backup(httpd_req_t *request)
         return reply_error(request, "409 Conflict", closed_transfer);
     }
 
-    s_upload = stamps;
-    s_upload_count = count;
+    s_upload = upload;
     finish_transfer(MOVEMENT_TRANSFER_UPLOADED);
     httpd_resp_set_type(request, "text/plain; charset=utf-8");
     return httpd_resp_sendstr(request, upload_received);
@@ -370,7 +372,7 @@ static esp_err_t prepare_network(void)
 esp_err_t movement_transfer_start(const movement_log_t *log, bool needs_clock,
                                   char ssid[MOVEMENT_TRANSFER_SSID_SIZE])
 {
-    if (s_server || s_ap || s_wifi_initialized || s_upload || s_dns_socket >= 0) {
+    if (s_server || s_ap || s_wifi_initialized || s_upload.stamps || s_dns_socket >= 0) {
         return ESP_ERR_INVALID_STATE;
     }
     uint8_t mac[6];
@@ -454,7 +456,7 @@ bool movement_transfer_take_clock(movement_clock_sample_t *sample)
     return true;
 }
 
-esp_err_t movement_transfer_stop(uint32_t **stamps, unsigned *count)
+esp_err_t movement_transfer_stop(movement_backup_batch_t *upload)
 {
     atomic_store(&s_accepting, false);
     if (s_dns_socket >= 0) {
@@ -491,15 +493,13 @@ esp_err_t movement_transfer_stop(uint32_t **stamps, unsigned *count)
         esp_netif_destroy_default_wifi(s_ap);
         s_ap = NULL;
     }
-    if (stamps) {
-        *stamps = s_upload;
-        *count = s_upload_count;
+    if (upload) {
+        *upload = s_upload;
     } else {
-        free(s_upload);
+        free(s_upload.stamps);
     }
     atomic_store(&s_clock_pending, false);
-    s_upload = NULL;
-    s_upload_count = 0;
+    s_upload = (movement_backup_batch_t){0};
     s_log = NULL;
     return ESP_OK;
 }

@@ -7,6 +7,7 @@
 
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
 #define NVS_READWRITE 1
+#define NVS_TYPE_U8 1
 #define NVS_TYPE_U64 8
 
 typedef uint32_t nvs_handle_t;
@@ -16,6 +17,8 @@ typedef struct { char key[16]; } nvs_entry_info_t;
 esp_err_t nvs_open_from_partition(const char *partition, const char *name, int mode,
                                   nvs_handle_t *handle);
 void nvs_close(nvs_handle_t handle);
+esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value);
+esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value);
 esp_err_t nvs_get_u64(nvs_handle_t handle, const char *key, uint64_t *value);
 esp_err_t nvs_set_u64(nvs_handle_t handle, const char *key, uint64_t value);
 esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value);

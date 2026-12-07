@@ -64,9 +64,9 @@ static void test_aggregates(void)
     assert(!movement_adjacent_day(&log, today, 1, &nearest));
     assert(movement_date_bounds(&log, &oldest, &newest));
     assert(oldest == today - 7 && newest == today);
-    uint32_t stamps[MOVEMENT_HISTORY_ROWS];
-    assert(movement_history(&log, today, 1, stamps) == 3);
-    assert(stamps[0] == now - 1 && stamps[1] == now + 60 && stamps[2] == now - 60);
+    movement_record_t records[MOVEMENT_HISTORY_ROWS];
+    assert(movement_history(&log, today, 1, records) == 3);
+    assert(records[0].stamp == now - 1 && records[1].stamp == now + 60 && records[2].stamp == now - 60);
 
     assert(movement_log_undo(&log));
     assert(movement_day_stats(&log, today).total == 3);
@@ -158,19 +158,20 @@ static void test_capacity_and_restart(void)
     assert(restored.count == log.count && restored.last_sequence == log.last_sequence);
     assert(memcmp(restored.slots, log.slots, sizeof(log.slots)) == 0);
 
-    uint32_t stamps[MOVEMENT_HISTORY_ROWS];
-    assert(movement_history(&restored, 0, MOVEMENT_CAPACITY - 2, stamps) == 2);
-    assert(stamps[0] == 14 && stamps[1] == 13);
+    movement_record_t records[MOVEMENT_HISTORY_ROWS];
+    assert(movement_history(&restored, 0, MOVEMENT_CAPACITY - 2, records) == 2);
+    assert(records[0].stamp == 14 && records[1].stamp == 13);
     assert(movement_log_undo(&restored));
     assert(restored.count == MOVEMENT_CAPACITY - 1);
     assert(movement_log_append(&restored, 42));
-    assert(movement_log_latest(&restored, &stamps[0]) && stamps[0] == 42);
+    uint32_t stamp;
+    assert(movement_log_latest(&restored, &stamp) && stamp == 42);
     for (unsigned remaining = MOVEMENT_CAPACITY; remaining; --remaining) {
         assert(movement_log_undo(&restored));
     }
     assert(!movement_log_undo(&restored));
     assert(movement_log_append(&restored, 0));
-    assert(movement_log_latest(&restored, &stamps[0]) && stamps[0] == 0);
+    assert(movement_log_latest(&restored, &stamp) && stamp == 0);
     assert(restored.last_sequence == 1);
 }
 
@@ -186,6 +187,28 @@ static void test_bad_restore(void)
     assert(!movement_restore_finish(&log, &restore));
 }
 
+static void test_record_sources(void)
+{
+    movement_log_t log = {0};
+    uint32_t now = date(2026, 12, 7, 12, 10, 0);
+    int today = now / MOVEMENT_DAY;
+    assert(movement_log_append_record(&log, (movement_record_t){.stamp = now, .automatic_bpm = 146}));
+    assert(movement_log_append_record(&log, (movement_record_t){.stamp = now - MOVEMENT_DAY, .automatic_bpm = 151}));
+    assert(movement_log_record_wait(&log, now) == 0);
+    assert(movement_home_stats(&log, now).recent_hour == 0);
+    assert(movement_week_stats(&log, today).total == 0);
+    assert(movement_day_stats(&log, today - 1).record_count == 1);
+    assert(movement_day_stats(&log, today - 1).total == 0);
+    assert(movement_log_append(&log, now));
+    assert(movement_log_record_wait(&log, now) == MOVEMENT_RECORD_GUARD_SECONDS);
+    movement_day_stats_t day = movement_day_stats(&log, today);
+    assert(day.record_count == 2 && day.total == 1 && day.first == now && day.last == now);
+    movement_record_t records[MOVEMENT_HISTORY_ROWS];
+    assert(movement_history(&log, today, 0, records) == 2);
+    assert(records[0].stamp == now && !records[0].automatic_bpm);
+    assert(records[1].stamp == now && records[1].automatic_bpm == 146);
+}
+
 int main(void)
 {
     test_calendar();
@@ -194,6 +217,7 @@ int main(void)
     test_record_guard_window();
     test_capacity_and_restart();
     test_bad_restore();
+    test_record_sources();
     puts("Movement log tests: PASS");
     return 0;
 }

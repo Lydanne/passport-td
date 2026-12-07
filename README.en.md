@@ -19,11 +19,19 @@ _The recordings and reference counts in the preview are examples._
 3. Press Down from home for today's analysis. It shows today's total count, 24-hour distribution, peak hour, and first and last timestamps. Press OK to see today's entries and use Up and Down to page through them. The device needs a set clock to identify today's date.
 4. Press Up from home for the seven-day trend. It shows counts per day, the total, the average across seven calendar days, and the number of days with records. Press Up to select the previous date or Down to select the next date. Hold either key to move by seven days. The chart highlights the selected date. Press OK to see its hourly distribution.
 5. In the hourly distribution, use Up and Down to jump between dates with records. If peak hours tie, the chart shows the earliest one. Press OK for the entries on the displayed date in reverse order of entry. On a subpage, hold OK for about 0.5 seconds and release it to go back one page. Keep holding it for 1.5 seconds to go directly home.
-6. Hold OK on home to open the options menu with its first item, Undo Latest Entry, selected. Press OK to see the entry's timestamp, then press OK again to confirm. Hold OK for about 0.5 seconds and release it to cancel and return to the menu. The menu also offers clock calibration, export and import, and Settings.
+6. Hold OK on home to open the options menu with its first item, Undo Latest Entry, selected. Press OK to see the entry's timestamp, then press OK again to confirm. Hold OK for about 0.5 seconds and release it to cancel and return to the menu. The menu also offers clock calibration, export and import, experimental fetal heart monitoring, and Settings.
 
-The past-60-minute count can cross midnight. Clock adjustments affect subsequent entries. Supported dates range from 2020 through 2099.
+The details page labels entries as Manual or Automatic. Earlier records and button entries default to Manual. An automatic entry shows the acoustic BPM estimate. Movement totals use manual entries. The past-60-minute count can cross midnight. Clock adjustments affect subsequent entries. Supported dates range from 2020 through 2099.
 
 While editing the clock, hold OK for about 0.5 seconds and release it to discard the current field's edit. Use the same gesture from the list to leave clock setup. Hold OK for 1.5 seconds to return home.
+
+### Automatic fetal heart monitoring (experimental)
+
+Open the experimental entry above Settings in the options menu. Use Up and Down to select an action and press OK to run it. Set the device clock, then hold the microphone near the abdomen and select Start Capture. The screen shows capture progress, candidate BPM, and the number of recent windows with agreeing rates and paired heart sounds. PCM peak, mean amplitude in the heart-sound band, and clipped sample count update every second. The device saves a stable acoustic estimate with its time and BPM and plays the usual saved tone at the current recording volume. A session ends within about 25 seconds. Press OK during capture to stop early.
+
+After saving, the screen shows the number of that automatic entry. Automatic Records numbers the entries still on the device by when they were added, with the newest at the top and the same numbering across pages. Confirming Delete All Automatic Records preserves manual entries and starts the next automatic entry at number 1. If power is lost during deletion, the device resumes it at startup.
+
+A single microphone can pick up the mother's heartbeat or other rhythmic sounds. These estimates are for experimentation only. If your baby's movements slow down, stop, or change from their usual pattern, contact your maternity care team immediately. [NHS guidance on fetal movements](https://www.nhs.uk/pregnancy/keeping-well/your-babys-movements/)
 
 ### Settings
 
@@ -42,7 +50,7 @@ Hold OK on the home screen to open the options menu, then select Settings. **Use
 
 Saved settings stay on the device across power cycles. While editing an item, hold OK for about 0.5 seconds and release it to discard that item's edit and return to the list. From the list, the same gesture discards unsaved edits and returns to the options menu. Hold OK for 1.5 seconds to discard unsaved edits and go directly home.
 
-The clear confirmation screen starts on Cancel. Press OK on Cancel to return to Settings. To delete all local movement records, press Down to select Confirm Clear, then press OK. Deletion is permanent. If the device loses power while clearing records, it resumes when it starts up again.
+The clear confirmation screen starts on Cancel. Press OK on Cancel to return to Settings. To delete all manual and automatic records, press Down to select Confirm Clear, then press OK. Deletion is permanent. If the device loses power while clearing records, it resumes when it starts up again.
 
 ![Options menu, settings list, daily reference editor, and clear records confirmation screen](docs/assets/fetal-movement-settings.png)
 
@@ -77,14 +85,14 @@ When you turn the device back on with the hardware power button, it opens a pass
 
 1. Hold OK on the home screen to open the options menu. Use Up or Down to select Export and import, then press OK to start the temporary Wi-Fi hotspot. The screen shows the network name. Nearby devices can join without a password while the hotspot is on. One device can connect at a time.
 2. Connect a phone or computer to the hotspot and use the sign-in page, or visit `http://192.168.4.1` in a browser. If your phone reports that the hotspot has no Internet access, choose to stay connected. This page also syncs the time if the Passport needs it.
-3. To export, select the download link and save the `.tdbak` file. It contains all records currently saved on the device and their timestamps.
+3. To export, select the download link and save the `.tdbak` file. Each entry has a timestamp. Automatic entries add one field that marks their source and contains the estimated BPM. Manual-only backups use the original format.
 4. To import, select a previously exported `.tdbak` file and send it. The hotspot turns off after the file arrives, and the device shows how many entries it can add. Press OK on the device to confirm, or hold it for about 0.5 seconds and release it to cancel.
 
-Import keeps existing entries. For a timestamp appearing in both the device and the backup, it keeps the larger occurrence count. Reimporting the same backup therefore leaves the count unchanged. The device reports when the combined total would exceed 4,096 entries. Files transfer directly through the device hotspot. Keep downloaded backups in a private location.
+Entries from older `.tdbak` files import as Manual. Using the timestamp, source, and BPM where present, import keeps the larger occurrence count for matching entries. Reimporting the same backup therefore leaves the count unchanged. The device reports when the combined total would exceed 4,096 entries. Files transfer directly through the device hotspot. Keep downloaded backups in a private location.
 
 ### Local records
 
-The device keeps up to 4,096 entries. When full, each new entry replaces the earliest one still stored. A saved entry survives power-off and battery depletion. Confirm the clock again after a complete power loss. Records live in a dedicated, unencrypted `movement` NVS partition (320 KiB starting at `0x7b0000`). A full-chip erase clears them.
+Manual and automatic entries share the 4,096-entry capacity. When full, each new entry replaces the earliest one still stored. The device reads existing timestamps as Manual and writes the optional marker for automatic entries. On upgrade it imports the previous experimental entries when space is available. A saved entry survives power-off and battery depletion. Confirm the clock again after a complete power loss. Records live in a dedicated, unencrypted `movement` NVS partition (320 KiB starting at `0x7b0000`). A full-chip erase clears them.
 
 ### Build and flash
 

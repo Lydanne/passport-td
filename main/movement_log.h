@@ -34,8 +34,16 @@ movement_date_t movement_date_decode(uint32_t stamp);
 void movement_date_adjust(movement_date_t *date, movement_date_field_t field, int step);
 
 typedef struct {
+    uint32_t stamp;
+    uint8_t automatic_bpm; // Zero means the optional automatic field is absent.
+} movement_record_t;
+
+bool movement_record_valid(movement_record_t record);
+
+typedef struct {
     // Zero is an empty slot. Valid stamps are represented as stamp + 1.
     uint32_t slots[MOVEMENT_CAPACITY];
+    uint8_t automatic_bpm[MOVEMENT_CAPACITY];
     uint32_t last_sequence;
     unsigned count;
 } movement_log_t;
@@ -50,8 +58,11 @@ bool movement_restore_add(movement_log_t *log, movement_restore_t *restore,
                           uint32_t sequence, uint32_t stamp);
 bool movement_restore_finish(movement_log_t *log, const movement_restore_t *restore);
 bool movement_log_append(movement_log_t *log, uint32_t stamp);
+bool movement_log_append_record(movement_log_t *log, movement_record_t record);
 bool movement_log_undo(movement_log_t *log);
 bool movement_log_latest(const movement_log_t *log, uint32_t *stamp);
+// The index is in newest-first insertion order and must be below log->count.
+movement_record_t movement_log_newest(const movement_log_t *log, unsigned index);
 // Seconds left in the guard window after a recording in this boot.
 unsigned movement_record_wait_elapsed(int64_t elapsed_us);
 // Seconds left before another entry is allowed based on the stored local times.
@@ -68,7 +79,7 @@ typedef struct {
 
 typedef struct {
     unsigned hours[MOVEMENT_HOURS_PER_DAY];
-    unsigned total;
+    unsigned total, record_count;
     uint32_t first, last;
 } movement_day_stats_t;
 
@@ -87,4 +98,4 @@ movement_hour_reference_t movement_next_hour_reference(const movement_log_t *log
 bool movement_adjacent_day(const movement_log_t *log, int day, int direction, int *result);
 bool movement_date_bounds(const movement_log_t *log, int *oldest, int *newest);
 unsigned movement_history(const movement_log_t *log, int day, unsigned offset,
-                          uint32_t stamps[MOVEMENT_HISTORY_ROWS]);
+                          movement_record_t records[MOVEMENT_HISTORY_ROWS]);
