@@ -12,6 +12,16 @@
 
 ## Unreleased
 
+## v0.1.0-passport-td - 2026-12-07
+
+- First GitHub firmware release of the Fetal Movement Tracker by lydanne for the FoloToy AI Passport. Records are timestamped to the second and stored locally, with up to 4,096 entries retained across power loss.
+- Added today's analysis, a seven-day trend, hourly distribution and individual timestamps. Today's view can show the logged average for the next hour from past days with entries in that hour.
+- Added light pink and dark themes, adjustable confirmation volume with mute, and adjustable backlight. Saved settings persist across power cycles. Holding the center button for 1.5 seconds takes you home.
+- Added phone time sync and file backup and restore through a temporary password-free Wi-Fi hotspot. The display dims and turns off when idle, and Bluetooth stays off during use.
+- Provided a verified merged image for first installation at `0x0`. Compatible upgrades can write only the app at `0x10000` to keep the existing data partition.
+
+## Upstream development notes
+
 - Added the supplied 80-byte CW2017 profile for the specified 520 mAh cell, including content/update-flag checks, verified writes, the required restart sequence, and bounded SOC-readiness polling.
 
 - Expanded the environment bootstrap document: added Espressif's Git service mirror (`git.espressif.com.cn`) as the preferred mainland-China route for ESP-IDF v5.5.3 and its submodules, documented submodule long-wait/timeout handling, in-place repair, and the pinned-commit shallow fetch for large submodules such as `esp32-wifi-lib`, warned about stale per-repository Jihulab `insteadOf` residue, and added the official offline release archive as a last-resort fallback (learned from `esp-mosaico/esp-mosaico-vibe`).

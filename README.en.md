@@ -73,6 +73,8 @@ The device keeps up to 4,096 entries. When full, each new entry replaces the ear
 
 The target is a FoloToy AI Passport with an ESP32-C3 and 8 MB of flash. Install and activate ESP-IDF 5.5.3, then build from the main branch. [ESP-IDF setup guide](docs/development/engineering/environment-setup.md)
 
+GitHub Releases provides the complete firmware and version notes. [Download firmware](https://github.com/Lydanne/passport-td/releases/latest)
+
 ```sh
 git clone https://github.com/Lydanne/passport-td.git
 cd passport-td

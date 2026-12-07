@@ -73,6 +73,8 @@ _界面预览使用示例数据。_
 
 目标硬件为 ESP32-C3、8 MB Flash 的 FoloToy AI Passport。安装并激活 ESP-IDF 5.5.3 后，从主分支构建。 [ESP-IDF 环境设置](docs/development/engineering/environment-setup.zh_CN.md)
 
+可从 GitHub 下载完整固件和查看版本说明。 [下载固件](https://github.com/Lydanne/passport-td/releases/latest)
+
 ```sh
 git clone https://github.com/Lydanne/passport-td.git
 cd passport-td
