@@ -12,5 +12,7 @@ esp_err_t movement_store_get_settings(movement_settings_t *settings);
 esp_err_t movement_store_set_settings(movement_settings_t settings);
 esp_err_t movement_store_append(movement_log_t *log, uint32_t stamp);
 esp_err_t movement_store_undo(movement_log_t *log);
+// Erase all records and keep clock and settings. Startup resumes an interrupted clear.
+esp_err_t movement_store_clear(movement_log_t *log);
 // Atomically append a validated batch that fits without overwriting existing entries.
 esp_err_t movement_store_import(movement_log_t *log, const uint32_t *stamps, unsigned count);

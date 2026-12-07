@@ -19,7 +19,7 @@ _The preview uses sample data._
 3. Press Down from home for today's analysis. It shows today's total count, 24-hour distribution, peak hour, and first and last timestamps. Press OK to see today's entries and use Up and Down to page through them. The device needs a set clock to identify today's date.
 4. Press Up from home for the seven-day trend. It shows counts per day, the total, the average across seven calendar days, and the number of days with records. Press Up to select the previous date or Down to select the next date. Hold either key to move by seven days. The chart highlights the selected date. Press OK to see its hourly distribution.
 5. In the hourly distribution, use Up and Down to jump between dates with records. If peak hours tie, the chart shows the earliest one. Press OK for the entries on the displayed date in reverse order of entry. On a subpage, hold OK for about 0.5 seconds and release it to go back one page. Keep holding it for 1.5 seconds to go directly home.
-6. Hold OK on home to open the options menu. From there you can adjust the clock, undo the latest entry, export and import records, or open Settings. The undo screen shows the latest timestamp. Press OK to confirm, or hold it for about 0.5 seconds and release it to cancel and return to the options menu.
+6. Hold OK on home to open the options menu with its first item, Undo Latest Entry, selected. Press OK to see the entry's timestamp, then press OK again to confirm. Hold OK for about 0.5 seconds and release it to cancel and return to the menu. The menu also offers clock calibration, export and import, and Settings.
 
 The past-60-minute count can cross midnight. Clock adjustments affect subsequent entries. Supported dates range from 2020 through 2099.
 
@@ -33,7 +33,9 @@ Hold OK on the home screen to open the options menu, then select Settings. Use U
 
 Saved settings stay on the device across power cycles. Hold OK for about 0.5 seconds and release it to cancel and return to the menu. Hold it for 1.5 seconds to cancel and go directly home.
 
-![Options menu and settings in light pink and dark themes](docs/assets/fetal-movement-settings.png)
+From Save Settings, press Down to select Clear Records, then press OK to see how many entries will be deleted. The confirmation screen starts on Cancel. Press Down to select Confirm Clear, then press OK to delete all local movement records. You cannot undo the deletion once confirmed. If power is interrupted during deletion, the device finishes clearing the records on startup.
+
+![Options menu, settings in light pink and dark themes, and the clear records confirmation screen](docs/assets/fetal-movement-settings.png)
 
 ### Next-hour reference
 
@@ -91,6 +93,8 @@ Check the Chinese labels and charts. Set the clock and note the day's current co
 Press Down from home for today's analysis. Press OK to check the entries and totals for today, then hold OK for about 0.5 seconds and release it to return to today's analysis. From home, press Up and choose an older date with records in the seven-day trend. Press OK twice to see its hourly distribution and entries. Verify that the selection stays on the same date when going back one page at a time. Keep holding OK from the details page for 1.5 seconds and check that it takes you directly home. Check that the next-hour reference appears only in today's analysis and disappears at 23:00.
 
 Change the theme and brightness in Settings and check the preview, cancellation, and save. Record once at a lower confirmation volume and then at mute. Restart and check that all three saved settings are restored.
+
+Use test entries to check the clear flow. Choose Cancel first and verify that the entries remain, then confirm deletion. Restart and check that history is empty, the saved settings load, and you can add a new entry.
 
 Open Export and import from the options menu and download a backup. Undo its latest entry, then import and confirm the backup on the device. Verify that the entry was recovered. Import the same backup again and check the count. Test uploading a damaged file, cancelling confirmation, and waiting two minutes. Check that the hotspot disappears after completion or exit. Leaving the backup screen should return to the options menu.
 

@@ -12,10 +12,13 @@ static movement_log_t log;
 static uint64_t flash_records[MOVEMENT_CAPACITY];
 static uint8_t flash_marker[8];
 static bool marker_present;
+static uint8_t flash_clear_marker[8];
+static bool clear_marker_present, fail_write_clear_marker, fail_erase_clear_marker;
 static uint32_t flash_clock;
 static uint32_t flash_settings;
 static bool settings_present, fail_settings_write;
 static int writes_before_failure = -1;
+static int erases_before_failure = -1;
 static bool fail_erase_marker, fail_erase_record, fail_commit_after_marker, marker_erased;
 
 static struct mock_nvs_iterator {
@@ -104,7 +107,16 @@ esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t *size)
 {
-    assert(handle == 1 && !strcmp(key, "pending_import") && *size == sizeof(flash_marker));
+    assert(handle == 1);
+    if (!strcmp(key, "pending_clear")) {
+        assert(*size == sizeof(flash_clear_marker));
+        if (!clear_marker_present) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        memcpy(data, flash_clear_marker, *size);
+        return ESP_OK;
+    }
+    assert(!strcmp(key, "pending_import") && *size == sizeof(flash_marker));
     if (!marker_present) {
         return ESP_ERR_NVS_NOT_FOUND;
     }
@@ -114,7 +126,17 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t 
 
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *data, size_t size)
 {
-    assert(handle == 1 && !strcmp(key, "pending_import") && size == sizeof(flash_marker));
+    assert(handle == 1);
+    if (!strcmp(key, "pending_clear")) {
+        assert(size == sizeof(flash_clear_marker));
+        if (fail_write_clear_marker) {
+            return ESP_FAIL;
+        }
+        memcpy(flash_clear_marker, data, size);
+        clear_marker_present = true;
+        return ESP_OK;
+    }
+    assert(!strcmp(key, "pending_import") && size == sizeof(flash_marker));
     memcpy(flash_marker, data, size);
     marker_present = true;
     marker_erased = false;
@@ -124,6 +146,14 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *data, s
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
 {
     assert(handle == 1);
+    if (!strcmp(key, "pending_clear")) {
+        if (fail_erase_clear_marker) {
+            return ESP_FAIL;
+        }
+        assert(clear_marker_present);
+        clear_marker_present = false;
+        return ESP_OK;
+    }
     if (!strcmp(key, "pending_import")) {
         if (fail_erase_marker) {
             return ESP_FAIL;
@@ -132,10 +162,17 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
         marker_erased = true;
         return ESP_OK;
     }
-    if (fail_erase_record) {
+    unsigned slot = slot_for_key(key);
+    if (!flash_records[slot]) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    if (fail_erase_record || erases_before_failure == 0) {
         return ESP_FAIL;
     }
-    flash_records[slot_for_key(key)] = 0;
+    if (erases_before_failure > 0) {
+        --erases_before_failure;
+    }
+    flash_records[slot] = 0;
     return ESP_OK;
 }
 
@@ -287,10 +324,69 @@ static void test_settings_persistence(void)
     assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 100 && settings.brightness == 100);
 }
 
+static void test_clear_records(void)
+{
+    const movement_settings_t saved = {MOVEMENT_THEME_DARK, 40, 35};
+    assert(movement_store_set_settings(saved) == ESP_OK);
+    assert(log.count == MOVEMENT_CAPACITY && log.last_sequence > MOVEMENT_CAPACITY);
+    uint32_t first = log.last_sequence - log.count + 1;
+    uint32_t last = log.last_sequence;
+    uint64_t first_record = flash_records[movement_slot(first)];
+    uint64_t last_record = flash_records[movement_slot(last)];
+
+    fail_write_clear_marker = true;
+    assert(movement_store_clear(&log) == ESP_FAIL && !clear_marker_present);
+    assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY && log.last_sequence == last);
+    assert(flash_records[movement_slot(first)] == first_record && flash_records[movement_slot(last)] == last_record);
+    fail_write_clear_marker = false;
+
+    erases_before_failure = 3;
+    assert(movement_store_clear(&log) == ESP_FAIL && clear_marker_present && !log.count);
+    assert(!flash_records[movement_slot(first)] && flash_records[movement_slot(last)] == last_record);
+    assert(reboot() == ESP_FAIL && clear_marker_present && !log.count);
+    erases_before_failure = -1;
+    assert(reboot() == ESP_OK && !clear_marker_present && !log.count && !log.last_sequence);
+    for (unsigned slot = 0; slot < MOVEMENT_CAPACITY; ++slot) {
+        assert(!flash_records[slot]);
+    }
+
+    assert(movement_store_append(&log, 73) == ESP_OK && log.last_sequence == 1);
+    assert(movement_store_append(&log, 74) == ESP_OK);
+    fail_erase_clear_marker = true;
+    assert(movement_store_clear(&log) == ESP_FAIL && clear_marker_present && !log.count);
+    assert(!flash_records[movement_slot(1)] && !flash_records[movement_slot(2)]);
+    fail_erase_clear_marker = false;
+    assert(reboot() == ESP_OK && !clear_marker_present && !log.count);
+
+    fail_write_clear_marker = true;
+    assert(movement_store_clear(&log) == ESP_OK && !clear_marker_present);
+    fail_write_clear_marker = false;
+
+    assert(movement_store_append(&log, 87) == ESP_OK && log.count == 1);
+    const uint32_t invalid_marker[] = {UINT32_MAX, 2};
+    memcpy(flash_clear_marker, invalid_marker, sizeof(invalid_marker));
+    clear_marker_present = true;
+    assert(reboot() == ESP_ERR_INVALID_STATE && flash_records[movement_slot(1)]);
+    clear_marker_present = false;
+    assert(reboot() == ESP_OK && log.count == 1);
+    assert(movement_store_clear(&log) == ESP_OK && !clear_marker_present && !log.count);
+    assert(reboot() == ESP_OK && !log.count);
+
+    movement_settings_t settings;
+    uint32_t clock;
+    assert(movement_store_get_settings(&settings) == ESP_OK);
+    assert(settings.theme == saved.theme && settings.volume == saved.volume && settings.brightness == saved.brightness);
+    assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
+    const uint32_t imported[] = {17, 29};
+    assert(movement_store_import(&log, imported, 2) == ESP_OK);
+    assert(reboot() == ESP_OK && log.count == 2 && log.last_sequence == 2);
+}
+
 int main(void)
 {
     test_atomic_import();
     test_settings_persistence();
     test_wraparound_preserves_existing_slots();
-    puts("Movement storage settings, import, interruption recovery and wraparound: PASS");
+    test_clear_records();
+    puts("Movement storage settings, import, clear, interruption recovery and wraparound: PASS");
 }

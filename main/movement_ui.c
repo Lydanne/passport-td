@@ -169,6 +169,7 @@ static const char *status(const movement_view_t *view)
     case MOVEMENT_NOTICE_INPUT_LOST: return "操作过快，请重试";
     case MOVEMENT_NOTICE_SETTINGS_SAVED: return "设置已保存";
     case MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED: return "设置保存失败";
+    case MOVEMENT_NOTICE_CLEARED: return "记录已清空";
     case MOVEMENT_NOTICE_NONE: return NULL;
     }
     return NULL;
@@ -437,8 +438,8 @@ static void draw_times(const movement_view_t *view)
 static void draw_menu(const movement_view_t *view)
 {
     static const char *const options[MOVEMENT_MENU_ITEM_COUNT] = {
-        [MOVEMENT_MENU_CLOCK] = "校准设备时间",
         [MOVEMENT_MENU_UNDO] = "撤销最近一笔",
+        [MOVEMENT_MENU_CLOCK] = "校准设备时间",
         [MOVEMENT_MENU_BACKUP] = "导出与导入",
         [MOVEMENT_MENU_SETTINGS] = "设置",
     };
@@ -469,22 +470,51 @@ static void draw_settings(const movement_view_t *view)
     };
     heading("设置", view->battery);
     for (unsigned field = 0; field < sizeof(names) / sizeof(names[0]); ++field) {
-        int y = 79 + 48 * (int)field;
+        int y = 73 + 39 * (int)field;
         bool selected = view->setting_field == (movement_setting_field_t)field;
-        box(16, y, 208, 42, 9, selected ? ROSE : SHEET);
-        LEFT(28, y + 11, 112, selected ? ACCENT : INK, "%s", names[field]);
-        RIGHT(146, y + 11, 65, selected ? ACCENT : MUTED, "%s", values[field]);
+        box(16, y, 208, 34, 9, selected ? ROSE : SHEET);
+        LEFT(28, y + 7, 112, selected ? ACCENT : INK, "%s", names[field]);
+        RIGHT(146, y + 7, 65, selected ? ACCENT : MUTED, "%s", values[field]);
     }
 
     bool ready_to_save = view->setting_field == MOVEMENT_SETTING_SAVE;
-    box(16, 229, 208, 33, 8, ready_to_save ? INK : SHEET);
-    CENTER(18, 235, 204, ready_to_save ? SHEET : MUTED, ready_to_save ? "中键保存设置" : "保存设置");
-    if (ready_to_save) {
-        footer(view->notice == MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED ? "保存失败，按中键重试" : "上下键返回调整",
+    box(16, 190, 208, 34, 8, ready_to_save ? INK : SHEET);
+    CENTER(18, 197, 204, ready_to_save ? SHEET : MUTED, ready_to_save ? "中键保存设置" : "保存设置");
+    bool ready_to_clear = view->setting_field == MOVEMENT_SETTING_CLEAR;
+    box(16, 229, 208, 34, 8, ready_to_clear ? ROSE : SHEET);
+    CENTER(18, 236, 204, ready_to_clear ? ACCENT : MUTED, "清空记录");
+
+    if (!view->store_ready) {
+        footer("清空未完成，请重启", cancel_hint);
+    } else if (ready_to_clear) {
+        const char *message = view->notice == MOVEMENT_NOTICE_CLEARED || view->notice == MOVEMENT_NOTICE_NO_RECORD
+                              ? status(view) : "上键返回  中键进入";
+        footer(message, cancel_hint);
+    } else if (ready_to_save) {
+        footer(view->notice == MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED ? "保存失败，按中键重试" : "上键调整  下键选清空",
                cancel_hint);
     } else {
         footer("上下键调整  中键下一项", cancel_hint);
     }
+}
+
+static void draw_clear_records(const movement_view_t *view)
+{
+    heading("清空记录", view->battery);
+    box(16, 88, 208, 84, 10, ROSE);
+    if (view->clear == MOVEMENT_CLEAR_RUNNING) {
+        CENTER(18, 111, 204, ACCENT, "正在清空 %u 笔记录", view->clear_count);
+        return;
+    }
+
+    CENTER(18, 101, 204, INK, "清空全部 %u 笔记录？", view->clear_count);
+    CENTER(18, 135, 204, ACCENT, "删除后无法撤销");
+    bool cancel_selected = view->clear == MOVEMENT_CLEAR_CANCEL;
+    box(16, 185, 208, 34, 8, cancel_selected ? INK : SHEET);
+    CENTER(18, 192, 204, cancel_selected ? SHEET : INK, "取消");
+    box(16, 226, 208, 34, 8, cancel_selected ? SHEET : ROSE);
+    CENTER(18, 233, 204, cancel_selected ? MUTED : ACCENT, "确认清空");
+    footer("上下键选择  中键确认", cancel_hint);
 }
 
 static void draw_clock(const movement_view_t *view)
@@ -545,6 +575,7 @@ void movement_ui_draw(const movement_view_t *view)
     case MOVEMENT_TIMES: draw_times(view); break;
     case MOVEMENT_MENU: draw_menu(view); break;
     case MOVEMENT_SETTINGS: draw_settings(view); break;
+    case MOVEMENT_CLEAR_RECORDS: draw_clear_records(view); break;
     case MOVEMENT_CLOCK: draw_clock(view); break;
     case MOVEMENT_UNDO: draw_undo(view); break;
     case MOVEMENT_BACKUP: draw_backup(view); break;

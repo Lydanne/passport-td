@@ -11,6 +11,7 @@
 #define STORE_PARTITION "movement"
 #define STORE_NAMESPACE "journal_v1"
 #define IMPORT_KEY "pending_import"
+#define CLEAR_KEY "pending_clear"
 #define SETTINGS_KEY "settings"
 
 enum { SETTINGS_VERSION = 1 };
@@ -19,6 +20,11 @@ typedef struct {
     uint32_t before;
     uint32_t count;
 } pending_import_t;
+
+typedef struct {
+    uint32_t first;
+    uint32_t count;
+} pending_clear_t;
 
 static nvs_handle_t s_store;
 
@@ -65,9 +71,9 @@ static esp_err_t read_pending_import(pending_import_t *pending)
            pending->count <= UINT32_MAX - pending->before ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
-static esp_err_t erase_pending_import(void)
+static esp_err_t erase_marker(const char *key)
 {
-    esp_err_t error = nvs_erase_key(s_store, IMPORT_KEY);
+    esp_err_t error = nvs_erase_key(s_store, key);
     return error == ESP_OK ? nvs_commit(s_store) : error;
 }
 
@@ -93,7 +99,43 @@ static esp_err_t rollback_import(const pending_import_t *pending)
         }
     }
     esp_err_t error = nvs_commit(s_store);
-    return error == ESP_OK ? erase_pending_import() : error;
+    return error == ESP_OK ? erase_marker(IMPORT_KEY) : error;
+}
+
+static esp_err_t finish_clear(const pending_clear_t *pending)
+{
+    for (uint32_t i = 0; i < pending->count; ++i) {
+        char key[5];
+        record_key(key, pending->first + i);
+        esp_err_t error = nvs_erase_key(s_store, key);
+        if (error != ESP_OK && error != ESP_ERR_NVS_NOT_FOUND) {
+            return error;
+        }
+        if ((i + 1) % 32 == 0) {
+            vTaskDelay(1);
+        }
+    }
+    esp_err_t error = nvs_commit(s_store);
+    return error == ESP_OK ? erase_marker(CLEAR_KEY) : error;
+}
+
+static esp_err_t recover_clear(movement_log_t *log)
+{
+    pending_clear_t pending = {0};
+    size_t size = sizeof(pending);
+    esp_err_t error = nvs_get_blob(s_store, CLEAR_KEY, &pending, &size);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
+    if (size != sizeof(pending) || !pending.first || !pending.count ||
+        pending.count > MOVEMENT_CAPACITY || pending.count - 1 > UINT32_MAX - pending.first) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    memset(log, 0, sizeof(*log));
+    return finish_clear(&pending);
 }
 
 esp_err_t movement_store_open(movement_log_t *log)
@@ -108,7 +150,10 @@ esp_err_t movement_store_open(movement_log_t *log)
     }
 
     pending_import_t pending = {0};
-    error = read_pending_import(&pending);
+    error = recover_clear(log);
+    if (error == ESP_OK) {
+        error = read_pending_import(&pending);
+    }
     if (error != ESP_OK) {
         nvs_close(s_store);
         return error;
@@ -262,7 +307,7 @@ esp_err_t movement_store_import(movement_log_t *log, const uint32_t *stamps, uns
         error = nvs_commit(s_store);
     }
     if (error == ESP_OK) {
-        error = erase_pending_import();
+        error = erase_marker(IMPORT_KEY);
     }
     if (error == ESP_OK) {
         for (unsigned i = 0; i < count; ++i) {
@@ -285,6 +330,28 @@ esp_err_t movement_store_undo(movement_log_t *log)
     }
     if (error == ESP_OK) {
         movement_log_undo(log);
+    }
+    return error;
+}
+
+esp_err_t movement_store_clear(movement_log_t *log)
+{
+    if (!log->count) {
+        return ESP_OK;
+    }
+
+    // Persist the exact retained range so a reboot can finish erasing it.
+    const pending_clear_t pending = {
+        .first = log->last_sequence - log->count + 1,
+        .count = log->count,
+    };
+    esp_err_t error = nvs_set_blob(s_store, CLEAR_KEY, &pending, sizeof(pending));
+    if (error == ESP_OK) {
+        error = nvs_commit(s_store);
+    }
+    if (error == ESP_OK) {
+        memset(log, 0, sizeof(*log));
+        error = finish_clear(&pending);
     }
     return error;
 }

@@ -284,7 +284,9 @@ static void return_home(void)
 {
     if (s_view.page == MOVEMENT_BACKUP) {
         leave_transfer(true);
-    } else if (s_view.page == MOVEMENT_SETTINGS) {
+    } else if (s_view.page == MOVEMENT_CLEAR_RECORDS && s_view.clear == MOVEMENT_CLEAR_RUNNING) {
+        return;
+    } else if (s_view.page == MOVEMENT_SETTINGS || s_view.page == MOVEMENT_CLEAR_RECORDS) {
         cancel_settings(MOVEMENT_HOME);
     } else {
         s_view.page = MOVEMENT_HOME;
@@ -333,7 +335,7 @@ static void home_action(key_action_t key)
     } else if (key.button == BSP_BTN_DOWN) {
         s_view.page = MOVEMENT_TODAY;
     } else if (key.held) {
-        s_view.menu_item = MOVEMENT_MENU_CLOCK;
+        s_view.menu_item = MOVEMENT_MENU_UNDO;
         s_view.page = MOVEMENT_MENU;
     } else if (s_view.store_ready) {
         if (!clock_at(key.received_at, &stamp)) {
@@ -391,13 +393,28 @@ static void save_settings(void)
     s_view.page = MOVEMENT_MENU;
 }
 
+static void open_clear_records(void)
+{
+    if (!s_log.count) {
+        notice(MOVEMENT_NOTICE_NO_RECORD);
+        return;
+    }
+    s_view.clear_count = s_log.count;
+    s_view.clear = MOVEMENT_CLEAR_CANCEL;
+    s_view.page = MOVEMENT_CLEAR_RECORDS;
+}
+
 static void settings_action(key_action_t key)
 {
     if (key.button == BSP_BTN_OK) {
         if (key.held) {
             cancel_settings(MOVEMENT_MENU);
+        } else if (!s_view.store_ready) {
+            return;
         } else if (s_view.setting_field == MOVEMENT_SETTING_SAVE) {
             save_settings();
+        } else if (s_view.setting_field == MOVEMENT_SETTING_CLEAR) {
+            open_clear_records();
         } else {
             ++s_view.setting_field;
         }
@@ -417,9 +434,36 @@ static void settings_action(key_action_t key)
                                                     5 * direction);
         break;
     case MOVEMENT_SETTING_SAVE:
-        s_view.setting_field = MOVEMENT_SETTING_THEME;
+        s_view.setting_field = key.button == BSP_BTN_DOWN ? MOVEMENT_SETTING_CLEAR : MOVEMENT_SETTING_THEME;
+        break;
+    case MOVEMENT_SETTING_CLEAR:
+        s_view.setting_field = key.button == BSP_BTN_UP ? MOVEMENT_SETTING_SAVE : MOVEMENT_SETTING_THEME;
         break;
     }
+}
+
+static void clear_records_action(key_action_t key)
+{
+    if (s_view.clear == MOVEMENT_CLEAR_RUNNING) {
+        return;
+    }
+    if (key.button == BSP_BTN_OK) {
+        if (key.held || s_view.clear == MOVEMENT_CLEAR_CANCEL) {
+            s_view.page = MOVEMENT_SETTINGS;
+        } else {
+            s_view.clear = MOVEMENT_CLEAR_RUNNING;
+        }
+    } else if (!key.held) {
+        s_view.clear = key.button == BSP_BTN_DOWN ? MOVEMENT_CLEAR_ACCEPT : MOVEMENT_CLEAR_CANCEL;
+    }
+}
+
+static void clear_records(void)
+{
+    if (store_result(movement_store_clear(&s_log))) {
+        notice(MOVEMENT_NOTICE_CLEARED);
+    }
+    s_view.page = MOVEMENT_SETTINGS;
 }
 
 static void handle_action(key_action_t key)
@@ -434,6 +478,10 @@ static void handle_action(key_action_t key)
     }
     if (s_view.page == MOVEMENT_SETTINGS) {
         settings_action(key);
+        return;
+    }
+    if (s_view.page == MOVEMENT_CLEAR_RECORDS) {
+        clear_records_action(key);
         return;
     }
     if (s_view.page == MOVEMENT_BACKUP) {
@@ -501,15 +549,15 @@ static void handle_action(key_action_t key)
             s_view.menu_item = (s_view.menu_item + step) % MOVEMENT_MENU_ITEM_COUNT;
         } else if (s_view.store_ready) {
             switch (s_view.menu_item) {
-            case MOVEMENT_MENU_CLOCK:
-                open_clock(true, key.received_at);
-                break;
             case MOVEMENT_MENU_UNDO:
                 if (s_log.count) {
                     s_view.page = MOVEMENT_UNDO;
                 } else {
                     notice(MOVEMENT_NOTICE_NO_RECORD);
                 }
+                break;
+            case MOVEMENT_MENU_CLOCK:
+                open_clock(true, key.received_at);
                 break;
             case MOVEMENT_MENU_BACKUP:
                 open_transfer(false);
@@ -532,6 +580,7 @@ static void handle_action(key_action_t key)
         break;
     case MOVEMENT_HOME:
     case MOVEMENT_SETTINGS:
+    case MOVEMENT_CLEAR_RECORDS:
     case MOVEMENT_CLOCK:
     case MOVEMENT_BACKUP:
         break;
@@ -794,6 +843,14 @@ void app_main(void)
         if (!dirty && s_view.page == MOVEMENT_BACKUP && s_view.backup == MOVEMENT_BACKUP_SAVING) {
             save_import();
             idle.last_input_us = esp_timer_get_time();
+            dirty = true;
+        }
+        if (!dirty && s_view.page == MOVEMENT_CLEAR_RECORDS && s_view.clear == MOVEMENT_CLEAR_RUNNING) {
+            clear_records();
+            // Ignore keys pressed during the Flash operation.
+            atomic_store(&s_input_lost, false);
+            xQueueReset(s_input);
+            idle = (movement_idle_t){.last_input_us = esp_timer_get_time()};
             dirty = true;
         }
     }
