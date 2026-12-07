@@ -1,8 +1,10 @@
 **简体中文** · [English](README.en.md)
 
-# passport-td · 胎动助手
+# passport-td
 
-作者 [lydanne](https://github.com/lydanne) · [作品源码](https://github.com/Lydanne/passport-td/tree/feature/fetal-movement)
+## 胎动助手
+
+作者 [lydanne](https://github.com/lydanne) · [作品源码](https://github.com/Lydanne/passport-td/tree/main)
 
 运行在 FoloToy AI Passport 上的离线胎动记录器，使用原机 240×320 屏幕和三颗功能键。每次在首页短按中键记录一笔，时间精确到秒。数据写入设备 Flash，全程离线。
 
@@ -10,7 +12,7 @@
 
 _界面预览使用示例数据。_
 
-## 记录与统计
+### 记录与统计
 
 1. 开机后短按中键校时。上下键调整字段，中键进入下一项。对照当前时间，在整分钟开始时按中键确认。每次重新开机都要确认时间，已有记录仍可查阅。
 2. 首页短按中键记录胎动。看到「已记录」即表示保存成功。首页显示今天、昨天、过去 60 分钟的次数和最近一笔的时间，同一秒内也可记多笔。
@@ -21,22 +23,22 @@ _界面预览使用示例数据。_
 
 过去 60 分钟的统计可跨午夜。手动校时只影响随后录入的时间戳，日期范围为 2020–2099 年。
 
-## 省电与唤醒
+### 省电与唤醒
 
 - 空闲约 20 秒后调暗背光，约 45 秒后息屏。息屏期间暂停界面刷新和电量轮询，设备继续走时。
 - 按任一右侧功能键回到原页面。唤醒的那次按键只亮屏。如果要记录，亮屏后再短按中键。
 - 左侧是硬件电源键。按住约 0.5 秒开机，长按约 2 秒关机。 [硬件规格](docs/hardware-design/specifications.zh_CN.md)
 
-## 本地记录
+### 本地记录
 
 设备最多保留最近录入的 4,096 笔，满后每新增一笔会覆盖仍保存的最早一笔。显示「已记录」的数据在关机或电池耗尽后仍保留，完全断电后需要重新校时。应用将记录保存在独立的 `movement` NVS 分区（`0x7b0000` 起，320 KiB），该分区为未加密的本地存储。整片擦除会清除记录。
 
-## 构建和刷写
+### 构建和刷写
 
-目标硬件为 ESP32-C3、8 MB Flash 的 FoloToy AI Passport。安装并激活 ESP-IDF 5.5.3 后，从作品分支构建。 [ESP-IDF 环境设置](docs/development/engineering/environment-setup.zh_CN.md)
+目标硬件为 ESP32-C3、8 MB Flash 的 FoloToy AI Passport。安装并激活 ESP-IDF 5.5.3 后，从主分支构建。 [ESP-IDF 环境设置](docs/development/engineering/environment-setup.zh_CN.md)
 
 ```sh
-git clone --branch feature/fetal-movement https://github.com/Lydanne/passport-td.git
+git clone https://github.com/Lydanne/passport-td.git
 cd passport-td
 ./tools/validate.sh
 ```
@@ -44,6 +46,6 @@ cd passport-td
 - **首次安装或完整刷写**使用验证生成的 `build/FoloToy-AI-Passport-full.bin`，写入起始地址 `0x0`。写入范围可能覆盖原固件的默认 NVS 设置。
 - **已有记录的升级**使用经核对的分段刷写。在分区布局兼容时，按同一次构建的 `flash_args` 写入引导程序、分区表和应用，保留数据分区。 [烧录与已存数据](docs/development/engineering/firmware-layout.zh_CN.md#烧录与已存数据)
 
-## 真机检查
+### 真机检查
 
 确认中文和图表显示。完成校时后先记下当天已有的次数，再新增 3 笔、撤销 1 笔。关机重开后，历史中该日期的次数应比测试前多 2 笔。校时后等待约 45 秒自动息屏，短按中键应只亮屏，再按一次才新增记录。使用电流仪表测量亮屏、调暗和息屏时的功耗。
