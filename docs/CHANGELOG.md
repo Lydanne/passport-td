@@ -12,6 +12,13 @@
 
 ## Unreleased
 
+## v0.6.0-passport-td - 2026-12-07
+
+- Added Automatic Fetal Heart Monitoring (Experimental) above Settings. A capture saves a stable acoustic BPM estimate with its timestamp and plays the usual recording confirmation tone.
+- Added live capture diagnostics for signal level, clipping, candidate BPM, and window agreement. Automatic Records shows the number of each saved entry across pages.
+- Added Delete All Automatic Records. It keeps manual entries and restarts automatic numbering at 1.
+- Added Manual and Automatic labels to record details. Earlier records and backups without a source marker are read as manual entries. Fetal movement totals use manual entries.
+
 ## v0.5.2-passport-td - 2026-12-07
 
 - Merged the early Fetal Movement Tracker development branch into `main` and built this release from the resulting branch history.
