@@ -12,6 +12,12 @@
 
 ## Unreleased
 
+## v0.2.0-passport-td - 2026-12-07
+
+- Added Clear Records in Settings. The confirmation screen shows the entry count and starts on Cancel.
+- Moved Undo Latest Entry to the first item in the options menu. Press OK to see its timestamp before confirming the undo.
+- Fixed the Settings controls. Up and Down move between items. OK cycles the highlighted value, saves the settings, or opens the clear confirmation.
+
 ## v0.1.0-passport-td - 2026-12-07
 
 - First GitHub firmware release of the Fetal Movement Tracker by lydanne for the FoloToy AI Passport. Records are timestamped to the second and stored locally, with up to 4,096 entries retained across power loss.
