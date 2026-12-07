@@ -125,9 +125,11 @@ static void open_clock(bool from_menu, int64_t at)
 {
     uint32_t seed = s_clock_seed;
     clock_at(at, &seed);
-    s_view.edit_date = movement_date_decode(seed);
-    s_view.edit_date.second = 0;
-    s_view.edit_field = MOVEMENT_YEAR;
+    s_view.clock_editor = (movement_clock_editor_t){
+        .date = movement_date_decode(seed),
+        .field = MOVEMENT_YEAR,
+    };
+    s_view.clock_editor.date.second = 0;
     s_clock_from_menu = from_menu;
     s_view.page = MOVEMENT_CLOCK;
 }
@@ -135,7 +137,7 @@ static void open_clock(bool from_menu, int64_t at)
 static void confirm_clock(int64_t at)
 {
     uint32_t stamp;
-    if (movement_date_encode(s_view.edit_date, &stamp)) {
+    if (movement_date_encode(s_view.clock_editor.date, &stamp)) {
         set_clock((movement_clock_sample_t){.stamp = stamp, .started_at_us = at}, at);
     }
     s_view.page = MOVEMENT_HOME;
@@ -371,27 +373,22 @@ static void home_action(key_action_t key)
 
 static void clock_action(key_action_t key)
 {
-    if (key.button == BSP_BTN_OK) {
-        if (key.held) {
-            s_view.page = s_clock_from_menu ? MOVEMENT_MENU : MOVEMENT_HOME;
-        } else if (s_view.edit_field == MOVEMENT_CONFIRM_TIME) {
-            confirm_clock(key.received_at);
+    movement_clock_editor_t *editor = &s_view.clock_editor;
+    if (key.button != BSP_BTN_OK) {
+        movement_clock_arrow(editor, key.button == BSP_BTN_UP, key.held);
+        return;
+    }
+    if (key.held) {
+        if (editor->editing) {
+            movement_clock_cancel_field(editor);
         } else {
-            ++s_view.edit_field;
+            s_view.page = s_clock_from_menu ? MOVEMENT_MENU : MOVEMENT_HOME;
         }
         return;
     }
-    if (s_view.edit_field == MOVEMENT_CONFIRM_TIME) {
-        if (key.button == BSP_BTN_UP) {
-            s_view.edit_field = MOVEMENT_YEAR;
-        }
-        return;
+    if (movement_clock_confirm(editor)) {
+        confirm_clock(key.received_at);
     }
-    bool fast = key.held && (s_view.edit_field == MOVEMENT_YEAR ||
-                            s_view.edit_field == MOVEMENT_MINUTES);
-    int step = fast ? 5 : 1;
-    movement_date_adjust(&s_view.edit_date, s_view.edit_field,
-                         key.button == BSP_BTN_UP ? step : -step);
 }
 
 static void save_settings(void)

@@ -14,7 +14,7 @@ _The recordings and reference counts in the preview are examples._
 
 ### Recording and statistics
 
-1. When the home screen asks you to set the time, hold Up to [sync from a phone](#sync-time-from-a-phone) or press OK to set it manually. To set it manually, use Up and Down to adjust a field, press OK to advance, and confirm at the start of the minute. You can still view existing records.
+1. When the home screen asks you to set the time, hold Up to [sync from a phone](#sync-time-from-a-phone) or press OK to set it manually. Use Up and Down to select a date or time field and press OK to edit it. Adjust with Up and Down, then press OK to confirm. Select Save Time and press OK at the start of the minute. You can still view existing records.
 2. Press OK on the home screen to record a movement. Today's count updates, and a confirmation appears beside the latest timestamp. The speaker plays a short tone if sound is on. Recording protection is on by default, so Home shows how many seconds remain before you can record again. Pressing OK during that countdown leaves the count as it was and plays two short descending notes if sound is on. Home also shows yesterday's count and the count for the past 60 minutes.
 3. Press Down from home for today's analysis. It shows today's total count, 24-hour distribution, peak hour, and first and last timestamps. Press OK to see today's entries and use Up and Down to page through them. The device needs a set clock to identify today's date.
 4. Press Up from home for the seven-day trend. It shows counts per day, the total, the average across seven calendar days, and the number of days with records. Press Up to select the previous date or Down to select the next date. Hold either key to move by seven days. The chart highlights the selected date. Press OK to see its hourly distribution.
@@ -22,6 +22,8 @@ _The recordings and reference counts in the preview are examples._
 6. Hold OK on home to open the options menu with its first item, Undo Latest Entry, selected. Press OK to see the entry's timestamp, then press OK again to confirm. Hold OK for about 0.5 seconds and release it to cancel and return to the menu. The menu also offers clock calibration, export and import, and Settings.
 
 The past-60-minute count can cross midnight. Clock adjustments affect subsequent entries. Supported dates range from 2020 through 2099.
+
+While editing the clock, hold OK for about 0.5 seconds and release it to discard the current field's edit. Use the same gesture from the list to leave clock setup. Hold OK for 1.5 seconds to return home.
 
 ### Settings
 
@@ -108,6 +110,8 @@ Press Down from home for today's analysis. Press OK to check the entries and tot
 In Settings, choose an item with Up and Down. Press OK to enter editing, adjust the item with Up and Down, and check the live theme and brightness previews. Press OK again to return to the list. Test holding OK to cancel an edit, saving, and recovery after reboot. With recording protection on, save an entry on home and press OK again. Check for the protection message and the blocked tone, and verify that the count stays as it was. Set the volume to mute and check that both tones are silent. Verify you can save again at 60 seconds. Turn protection off and check consecutive saves.
 
 Set and save both reference counts, then check the guides in today's analysis, a historical hourly distribution, and the seven-day trend. Restart to check that both values are saved. Set each to 0 and check that its guide disappears. Check battery icon and percentage alignment across pages in both themes.
+
+Open manual clock setup and check that Up and Down move the selection. Press OK to edit the selected date or time field and adjust it with Up and Down. Check confirmation, holding OK to cancel, and Save Time.
 
 Use test entries to check the clear flow. Choose Cancel first and verify that the entries remain, then confirm deletion. Restart and check that history is empty, the saved settings load, and you can add a new entry.
 

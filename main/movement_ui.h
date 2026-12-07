@@ -1,5 +1,6 @@
 #pragma once
 
+#include "movement_clock.h"
 #include "movement_log.h"
 #include "movement_settings.h"
 #include "movement_transfer.h"
@@ -49,8 +50,7 @@ typedef struct {
     movement_settings_editor_t setting_editor;
     movement_clear_view_t clear;
     unsigned clear_count;
-    movement_date_t edit_date;
-    movement_date_field_t edit_field;
+    movement_clock_editor_t clock_editor;
     movement_home_stats_t home;
     movement_week_stats_t week;
     movement_day_stats_t day;

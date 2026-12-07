@@ -53,10 +53,52 @@ static void test_input_and_date_bounds(void)
     assert(!movement_clock_parse(digits, (size_t)length, 2000000, &clock));
 }
 
+static void test_manual_clock_editor(void)
+{
+    movement_clock_editor_t editor = {
+        .date = {2024, 2, 29, 12, 57, 0},
+        .field = MOVEMENT_YEAR,
+    };
+    movement_clock_arrow(&editor, true, false);
+    assert(editor.field == MOVEMENT_CONFIRM_TIME && !editor.editing);
+    assert(movement_clock_confirm(&editor));
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_YEAR && editor.date.year == 2024);
+
+    assert(!movement_clock_confirm(&editor) && editor.editing);
+    movement_clock_arrow(&editor, true, true);
+    assert(editor.field == MOVEMENT_YEAR && editor.date.year == 2029 && editor.date.day == 28);
+    movement_clock_cancel_field(&editor);
+    assert(!editor.editing && editor.date.year == 2024 && editor.date.day == 29);
+
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_MONTH && editor.date.month == 2);
+    assert(!movement_clock_confirm(&editor) && editor.editing);
+    movement_clock_arrow(&editor, true, false);
+    assert(!movement_clock_confirm(&editor) && !editor.editing);
+    assert(editor.field == MOVEMENT_MONTH && editor.date.month == 3);
+
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_DATE && editor.date.day == 29);
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_HOURS && editor.date.hour == 12);
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_MINUTES && editor.date.minute == 57);
+    assert(!movement_clock_confirm(&editor) && editor.editing);
+    movement_clock_arrow(&editor, true, true);
+    assert(editor.date.minute == 2);
+    assert(!movement_clock_confirm(&editor) && !editor.editing);
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_CONFIRM_TIME && movement_clock_confirm(&editor));
+    uint32_t stamp;
+    assert(movement_date_encode(editor.date, &stamp));
+}
+
 int main(void)
 {
     test_confirm_after_midnight();
     test_input_and_date_bounds();
-    puts("Movement phone clock parsing and elapsed time: PASS");
+    test_manual_clock_editor();
+    puts("Movement phone clock synchronization and manual editing: PASS");
     return 0;
 }

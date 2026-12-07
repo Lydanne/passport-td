@@ -632,6 +632,17 @@ static void draw_menu(const movement_view_t *view)
     footer("上下选择 中键进入");
 }
 
+static void editable_value_row(int y, int height, const char *name, const char *value, bool selected, bool editing)
+{
+    int text_y = y + (height - movement_font_16.line_height) / 2;
+    box(16, y, 208, height, 8, selected ? ROSE : SHEET);
+    if (editing) {
+        box(139, text_y, 76, 21, 5, INK);
+    }
+    LEFT(28, text_y, 106, selected ? ACCENT : INK, "%s", name);
+    RIGHT(144, text_y, 65, editing ? SHEET : (selected ? ACCENT : MUTED), "%s", value);
+}
+
 static void draw_settings(const movement_view_t *view)
 {
     static const char *const names[] = {
@@ -662,13 +673,7 @@ static void draw_settings(const movement_view_t *view)
     for (unsigned field = 0; field < sizeof(names) / sizeof(names[0]); ++field) {
         int y = row_top + row_step * (int)field;
         bool selected = editor->field == (movement_setting_field_t)field;
-        bool editing = selected && editor->editing;
-        box(16, y, 208, row_height, 8, selected ? ROSE : SHEET);
-        if (editing) {
-            box(139, y + 1, 76, 21, 5, INK);
-        }
-        LEFT(28, y + 1, 106, selected ? ACCENT : INK, "%s", names[field]);
-        RIGHT(144, y + 1, 65, editing ? SHEET : (selected ? ACCENT : MUTED), "%s", values[field]);
+        editable_value_row(y, row_height, names[field], values[field], selected, selected && editor->editing);
     }
 
     int save_y = row_top + row_step * MOVEMENT_SETTING_SAVE;
@@ -716,23 +721,32 @@ static void draw_clear_records(const movement_view_t *view)
 
 static void draw_clock(const movement_view_t *view)
 {
+    enum { row_top = 86, row_step = 30, row_height = 26 };
     static const char *const fields[] = {"年", "月", "日", "小时", "分钟"};
-    int values[] = {view->edit_date.year, view->edit_date.month, view->edit_date.day,
-                    view->edit_date.hour, view->edit_date.minute};
+    const movement_clock_editor_t *editor = &view->clock_editor;
+    const movement_date_t *date = &editor->date;
+    int values[] = {date->year, date->month, date->day, date->hour, date->minute};
     heading("校准时间", view->battery);
     LEFT(18, 58, 204, MUTED, "请对照当前本地时间");
     for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i) {
-        int y = 86 + 30 * i;
-        bool selected = (unsigned)view->edit_field == i;
-        box(16, y, 208, 26, 6, selected ? ROSE : SHEET);
-        LEFT(28, y + 2, 120, selected ? ACCENT : MUTED, "%s", fields[i]);
-        RIGHT(148, y + 2, 62, INK, "%02d", values[i]);
+        char value[12];
+        snprintf(value, sizeof(value), "%02d", values[i]);
+        bool selected = (unsigned)editor->field == i;
+        editable_value_row(row_top + row_step * (int)i, row_height, fields[i], value,
+                           selected, selected && editor->editing);
     }
-    if (view->edit_field == MOVEMENT_CONFIRM_TIME) {
-        footer("上键修改 中键确认");
-    } else {
-        footer("上下调整 中键下一项");
+    int save_y = row_top + row_step * MOVEMENT_CONFIRM_TIME;
+    bool ready_to_save = editor->field == MOVEMENT_CONFIRM_TIME;
+    box(16, save_y, 208, row_height, 8, ready_to_save ? INK : SHEET);
+    CENTER(18, save_y + 3, 204, ready_to_save ? SHEET : MUTED, "保存时间");
+
+    const char *hint = "上下选择 中键进入";
+    if (editor->editing) {
+        hint = "上下调整 中键确认";
+    } else if (ready_to_save) {
+        hint = "上下选择 中键保存";
     }
+    footer(hint);
 }
 
 static void draw_undo(const movement_view_t *view)

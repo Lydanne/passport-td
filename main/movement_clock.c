@@ -38,3 +38,38 @@ bool movement_clock_at(movement_clock_sample_t sample, int64_t at_us, uint32_t *
     *stamp = (uint32_t)current;
     return true;
 }
+
+void movement_clock_arrow(movement_clock_editor_t *editor, bool up, bool held)
+{
+    if (!editor->editing) {
+        enum { field_count = MOVEMENT_CONFIRM_TIME + 1 };
+        unsigned step = up ? field_count - 1 : 1;
+        editor->field = (editor->field + step) % field_count;
+        return;
+    }
+
+    bool fast = held && (editor->field == MOVEMENT_YEAR || editor->field == MOVEMENT_MINUTES);
+    int step = fast ? 5 : 1;
+    movement_date_adjust(&editor->date, editor->field, up ? step : -step);
+}
+
+bool movement_clock_confirm(movement_clock_editor_t *editor)
+{
+    if (editor->editing) {
+        editor->editing = false;
+        return false;
+    }
+    if (editor->field == MOVEMENT_CONFIRM_TIME) {
+        return true;
+    }
+    editor->before_field = editor->date;
+    editor->editing = true;
+    return false;
+}
+
+void movement_clock_cancel_field(movement_clock_editor_t *editor)
+{
+    // Changing the year or month can also shorten the current day.
+    editor->date = editor->before_field;
+    editor->editing = false;
+}
