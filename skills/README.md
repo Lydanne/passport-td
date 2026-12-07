@@ -20,13 +20,14 @@ Each skill must contain at least `SKILL.md` with YAML frontmatter defining `name
 | [passport-build](passport-build/SKILL.md) | Run the shared gate and retain a verified merged image with matching ELF/MAP artifacts. |
 | [passport-device-test](passport-device-test/SKILL.md) | After authorization, identify the target, flash the chosen firmware, and distinguish logs from physical acceptance. |
 | [passport-debug](passport-debug/SKILL.md) | Diagnose crashes, memory problems, blank Chinese text, and peripheral failures using evidence and matching symbols. |
+| [passport-publish](passport-publish/SKILL.md) | Publish a GitHub Release, then submit the same verified firmware to the FoloToy community. |
 | [issue-suggestions](issue-suggestions/SKILL.md) | After a release, collect the releasing developer's own improvement points and file them as feature request issues against the upstream project. |
 | [experience-pr](experience-pr/SKILL.md) | After a release, collect reusable development experience and submit it as a documentation pull request. |
 | [plays-archive](plays-archive/SKILL.md) | After a release, archive the published application under the repository-relative `docs/reference/<username>/<app-name>/` with an AI-generated bilingual summary; record cover metadata only, without committing the image. |
 
 ## Required preparation, handled by the AI
 
-The five `passport-*` skills above are required, not optional recommendations.
+The five core skills listed in `AGENTS.md` are required for development.
 Follow the [required-skill policy](../AGENTS.md#required-ai-skills): the AI checks
 availability before development and installs any missing skills itself. It
 chooses the method appropriate to the active AI tool, operating system, and
@@ -53,6 +54,7 @@ Use $passport-setup to check my development environment; do not reinstall anythi
 Use $passport-build to package this firmware without flashing it.
 Use $passport-device-test to test the verified firmware while preserving my settings.
 Use $passport-debug to explain this crash log; do not change code yet.
+Use $passport-publish to release this AI Passport app on GitHub and then submit it to FoloToy.
 ```
 
 Natural-language requests can also select skills through their descriptions.

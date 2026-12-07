@@ -31,13 +31,14 @@
 | [passport-build](passport-build/SKILL.zh_CN.md) | 运行统一门禁，保留已校验的合并固件和匹配的 ELF/MAP。 |
 | [passport-device-test](passport-device-test/SKILL.zh_CN.md) | 获得授权后识别目标、刷写指定固件，区分串口日志与实机验收。 |
 | [passport-debug](passport-debug/SKILL.zh_CN.md) | 依据日志和匹配符号，诊断崩溃、内存、中文空白及外设故障。 |
+| [passport-publish](passport-publish/SKILL.zh_CN.md) | 先发布 GitHub Release，再把同一份已校验的固件提交 FoloToy 社区。 |
 | [issue-suggestions](issue-suggestions/SKILL.zh_CN.md) | 发布后，收集开发者的改进点，整理成提交到上游的功能建议 issue。 |
 | [experience-pr](experience-pr/SKILL.zh_CN.md) | 发布后，收集可复用的开发经验，并作为文档 PR 提交。 |
 | [plays-archive](plays-archive/SKILL.zh_CN.md) | 发布后，把已发布应用归档到相对仓库根目录的 `docs/reference/<username>/<app-name>/`，附 AI 生成的双语说明；仅记录封面元数据，不提交图片。 |
 
 ## 必需准备，由 AI 自行完成
 
-上表中的五个 `passport-*` 技能是必需项，不是可选建议。遵循
+`AGENTS.md` 列出的五个核心技能是开发必需项。遵循
 [必需技能规范](../AGENTS.zh_CN.md#必需-ai-技能)：AI 在开发前自行检查可用性，
 缺少时自行安装。具体方式由 AI 根据当前工具、操作系统和权限决定，用户
 无需提供安装方法或命令。
@@ -59,6 +60,7 @@
 使用 $passport-build 打包当前固件，不烧录。
 使用 $passport-device-test 测试已校验固件，保留我的设置。
 使用 $passport-debug 分析这段崩溃日志，先不要改代码。
+使用 $passport-publish，先把这个 AI Passport 应用发布到 GitHub，再提交 FoloToy 社区。
 ```
 
 也可以用自然语言请求，由技能描述进行匹配。安装技能不等于授予 USB、联网、
