@@ -107,6 +107,28 @@ static void test_next_hour_reference(void)
     assert(reference.hour == 1 && reference.recorded_days == 0);
 }
 
+static void test_record_guard_window(void)
+{
+    movement_log_t log = {0};
+    const uint32_t midnight = date(2026, 12, 8, 0, 0, 0);
+    assert(!movement_log_has_recent_record(&log, midnight));
+    assert(movement_log_append(&log, midnight + 30));
+    assert(movement_log_append(&log, midnight - MOVEMENT_RECORD_GUARD_SECONDS));
+    assert(!movement_log_has_recent_record(&log, midnight));
+
+    assert(movement_log_append(&log, midnight - MOVEMENT_RECORD_GUARD_SECONDS + 1));
+    assert(movement_log_append(&log, midnight - MOVEMENT_DAY));
+    assert(movement_log_has_recent_record(&log, midnight));
+    assert(!movement_log_has_recent_record(&log, midnight + 1));
+    assert(movement_log_undo(&log) && movement_log_undo(&log));
+    assert(!movement_log_has_recent_record(&log, midnight));
+
+    assert(movement_log_append(&log, midnight));
+    assert(movement_log_has_recent_record(&log, midnight));
+    assert(movement_log_has_recent_record(&log, midnight + MOVEMENT_RECORD_GUARD_SECONDS));
+    assert(!movement_log_has_recent_record(&log, midnight + MOVEMENT_RECORD_GUARD_SECONDS + 30));
+}
+
 static void test_capacity_and_restart(void)
 {
     static movement_log_t log;
@@ -160,6 +182,7 @@ int main(void)
     test_calendar();
     test_aggregates();
     test_next_hour_reference();
+    test_record_guard_window();
     test_capacity_and_restart();
     test_bad_restore();
     puts("Movement log tests: PASS");

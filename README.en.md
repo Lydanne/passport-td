@@ -15,7 +15,7 @@ _The preview uses sample data._
 ### Recording and statistics
 
 1. When the home screen asks you to set the time, hold Up to [sync from a phone](#sync-time-from-a-phone) or press OK to set it manually. To set it manually, use Up and Down to adjust a field, press OK to advance, and confirm at the start of the minute. You can still view existing records.
-2. Press OK on the home screen to record a movement. After saving, the screen shows a confirmation. The speaker plays a short tone if the sound is on. Home shows counts for today, yesterday and the past 60 minutes, plus the timestamp of the latest entry. Multiple records can share a timestamp.
+2. Press OK on the home screen to record a movement. After saving, the screen shows a confirmation. The speaker plays a short tone if the sound is on. Recording protection is on by default and shows a message when you press OK again within one minute. Home shows counts for today, yesterday and the past 60 minutes, plus the latest entry's timestamp.
 3. Press Down from home for today's analysis. It shows today's total count, 24-hour distribution, peak hour, and first and last timestamps. Press OK to see today's entries and use Up and Down to page through them. The device needs a set clock to identify today's date.
 4. Press Up from home for the seven-day trend. It shows counts per day, the total, the average across seven calendar days, and the number of days with records. Press Up to select the previous date or Down to select the next date. Hold either key to move by seven days. The chart highlights the selected date. Press OK to see its hourly distribution.
 5. In the hourly distribution, use Up and Down to jump between dates with records. If peak hours tie, the chart shows the earliest one. Press OK for the entries on the displayed date in reverse order of entry. On a subpage, hold OK for about 0.5 seconds and release it to go back one page. Keep holding it for 1.5 seconds to go directly home.
@@ -25,21 +25,22 @@ The past-60-minute count can cross midnight. Clock adjustments affect subsequent
 
 ### Settings
 
-Hold OK on the home screen to open the options menu. Use Up or Down to highlight Settings, then press OK to open it. Settings opens with Theme highlighted. **Use Up and Down to move the highlight**, wrapping at either end. **Press OK to act on the highlighted item**.
+Hold OK on the home screen to open the options menu, then select Settings. **Use Up and Down to select an item. Press OK to enter editing, adjust with Up and Down, then press OK again to confirm and return to the list.** Press OK on Save Settings or Clear Records to run that action.
 
-| Item | What OK does |
+| Item | Editing or action |
 | --- | --- |
-| Theme | Switches between Light pink and Dark with an immediate preview. The saved theme applies to every screen. The default is Light pink. |
-| Recording tone | Raises volume by 10 percentage points, then returns to Mute after 100%. The default is 70%. The tone plays at the saved volume after you record an entry. |
-| Display brightness | Raises brightness by 5 percentage points with an immediate preview, then returns to 20% after 100%. The default is 65%. The display resumes the selected brightness when it wakes. |
-| Save Settings | Saves all three values and returns to the options menu with a confirmation message. |
+| Theme | Up and Down switch between Light pink and Dark with an immediate preview. The default is Light pink. |
+| Recording tone | Up raises and Down lowers volume in 10-percentage-point steps from mute to 100%. The default is 70%. |
+| Display brightness | Up raises and Down lowers brightness in 5-percentage-point steps from 20% to 100%. The default is 65%. Changes preview immediately. |
+| Recording protection | Up and Down switch between 1 minute and Off. The default is 1 minute. Select Off to save consecutive entries. |
+| Save Settings | Saves your edits and returns to the options menu with a confirmation message. |
 | Clear Records | Opens a confirmation screen showing how many entries will be deleted. If there are no entries, the device shows a message. |
 
-Saved settings stay on the device across power cycles. In Settings, hold OK for about 0.5 seconds and release it to discard your edits and return to the options menu. Hold it for 1.5 seconds to discard your edits and go directly home.
+Saved settings stay on the device across power cycles. While editing an item, hold OK for about 0.5 seconds and release it to discard that item's edit and return to the list. From the list, the same gesture discards unsaved edits and returns to the options menu. Hold OK for 1.5 seconds to discard unsaved edits and go directly home.
 
 The clear confirmation screen starts on Cancel. Press OK on Cancel to return to Settings. To delete all local movement records, press Down to select Confirm Clear, then press OK. Deletion is permanent. If the device loses power while clearing records, it resumes when it starts up again.
 
-![Options menu, settings in light pink and dark themes, and the clear records confirmation screen](docs/assets/fetal-movement-settings.png)
+![Options menu, settings list, recording protection editor, and clear records confirmation screen](docs/assets/fetal-movement-settings.png)
 
 ### Next-hour reference
 
@@ -92,11 +93,11 @@ cd passport-td
 
 ### Device checks
 
-Check the Chinese labels and charts. Set the clock and note the day's current count. Add three entries and undo one. Listen for one tone after each successful save and silence when undoing an entry. Turn the device off and back on. History should show two more entries for that date than before the test. Set the clock again and wait about 45 seconds for the screen to turn off. The first OK press should only wake the display. The next should add an entry and play a tone. Use a current meter to compare power draw with the display on, dimmed and off.
+Check the Chinese labels and charts. With recording protection off, add three entries and undo one. Listen for one tone after each successful save and silence when undoing an entry. Turn the device off and back on. History should show two more entries for that date than before the test. Set the clock again and wait about 45 seconds for the screen to turn off. The first OK press should only wake the display. The next should add an entry and play a tone. Use a current meter to compare power draw with the display on, dimmed and off.
 
 Press Down from home for today's analysis. Press OK to check the entries and totals for today, then hold OK for about 0.5 seconds and release it to return to today's analysis. From home, press Up and choose an older date with records in the seven-day trend. Press OK twice to see its hourly distribution and entries. Verify that the selection stays on the same date when going back one page at a time. Keep holding OK from the details page for 1.5 seconds and check that it takes you directly home. Check that the next-hour reference appears only in today's analysis and disappears at 23:00.
 
-In Settings, check that Up and Down move the highlight through all five items and wrap at either end. Press OK repeatedly on an item to check value cycling and the live theme and brightness previews. Check that advancing past 100% returns to Mute for sound and 20% for brightness. Save a lower volume and then Mute, and record once at each level to check the sound. Hold OK to discard a change, then restart and check that all three saved settings are restored.
+In Settings, choose an item with Up and Down. Press OK to enter editing, adjust the item with Up and Down, and check the live theme and brightness previews. Press OK again to return to the list. Test holding OK to cancel an edit, saving, and recovery after reboot. With recording protection on, save an entry on home and press OK again. Verify the protection message, then verify you can save again at 60 seconds. Turn protection off and check consecutive saves.
 
 Use test entries to check the clear flow. Choose Cancel first and verify that the entries remain, then confirm deletion. Restart and check that history is empty, the saved settings load, and you can add a new entry.
 

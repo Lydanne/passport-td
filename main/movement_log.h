@@ -9,6 +9,7 @@ enum {
     MOVEMENT_LAST_YEAR = 2099,
     MOVEMENT_DAY = 86400,
     MOVEMENT_HOUR = 3600,
+    MOVEMENT_RECORD_GUARD_SECONDS = 60,
     MOVEMENT_HOURS_PER_DAY = MOVEMENT_DAY / MOVEMENT_HOUR,
     MOVEMENT_WEEK_DAYS = 7,
     MOVEMENT_CAPACITY = 4096,
@@ -51,6 +52,7 @@ bool movement_restore_finish(movement_log_t *log, const movement_restore_t *rest
 bool movement_log_append(movement_log_t *log, uint32_t stamp);
 bool movement_log_undo(movement_log_t *log);
 bool movement_log_latest(const movement_log_t *log, uint32_t *stamp);
+bool movement_log_has_recent_record(const movement_log_t *log, uint32_t now);
 
 typedef struct {
     unsigned today, yesterday, recent_hour;

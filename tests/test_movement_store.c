@@ -291,23 +291,32 @@ static void test_settings_persistence(void)
     movement_settings_t settings = {0};
     assert(movement_store_get_settings(&settings) == ESP_OK && !settings_present);
     assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
-           settings.brightness == defaults.brightness);
+           settings.brightness == defaults.brightness && !settings.record_guard_disabled);
 
     const unsigned entry_count = log.count;
     const uint32_t last_sequence = log.last_sequence;
-    movement_settings_t saved = {MOVEMENT_THEME_DARK, 0, MOVEMENT_BRIGHTNESS_MIN};
+    flash_settings = UINT32_C(0x01014f2a); // Version 1: dark, 79% volume, 42% brightness.
+    settings_present = true;
+    assert(reboot() == ESP_OK && log.count == entry_count && log.last_sequence == last_sequence);
+    assert(movement_store_get_settings(&settings) == ESP_OK);
+    assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 79 && settings.brightness == 42);
+    assert(!settings.record_guard_disabled);
+
+    movement_settings_t saved = {
+        .theme = MOVEMENT_THEME_DARK, .brightness = MOVEMENT_BRIGHTNESS_MIN, .record_guard_disabled = true,
+    };
     assert(movement_store_set_settings(saved) == ESP_OK && settings_present);
     assert(reboot() == ESP_OK && log.count == entry_count && log.last_sequence == last_sequence);
     assert(movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 0 &&
-           settings.brightness == MOVEMENT_BRIGHTNESS_MIN);
+           settings.brightness == MOVEMENT_BRIGHTNESS_MIN && settings.record_guard_disabled);
     uint32_t clock;
     assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
 
     uint32_t original = flash_settings;
-    assert(movement_store_set_settings((movement_settings_t){MOVEMENT_THEME_PINK, 101, 65}) == ESP_ERR_INVALID_ARG);
-    assert(movement_store_set_settings((movement_settings_t){MOVEMENT_THEME_DARK, 60, 0}) == ESP_ERR_INVALID_ARG);
-    assert(movement_store_set_settings((movement_settings_t){(movement_theme_t)2, 60, 65}) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){.volume = 101, .brightness = 65}) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){.theme = MOVEMENT_THEME_DARK, .volume = 60}) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){.theme = (movement_theme_t)2, .volume = 60, .brightness = 65}) == ESP_ERR_INVALID_ARG);
     assert(flash_settings == original);
 
     fail_settings_write = true;
@@ -318,15 +327,18 @@ static void test_settings_persistence(void)
     assert(reboot() == ESP_OK && log.count == entry_count);
     assert(movement_store_get_settings(&settings) == ESP_ERR_INVALID_STATE);
     assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
-           settings.brightness == defaults.brightness);
-    assert(movement_store_set_settings((movement_settings_t){MOVEMENT_THEME_PINK, 100, 100}) == ESP_OK);
+           settings.brightness == defaults.brightness && !settings.record_guard_disabled);
+    assert(movement_store_set_settings((movement_settings_t){.volume = 100, .brightness = 100}) == ESP_OK);
     assert(reboot() == ESP_OK && movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 100 && settings.brightness == 100);
+    assert(!settings.record_guard_disabled);
 }
 
 static void test_clear_records(void)
 {
-    const movement_settings_t saved = {MOVEMENT_THEME_DARK, 40, 35};
+    const movement_settings_t saved = {
+        .theme = MOVEMENT_THEME_DARK, .volume = 40, .brightness = 35, .record_guard_disabled = true,
+    };
     assert(movement_store_set_settings(saved) == ESP_OK);
     assert(log.count == MOVEMENT_CAPACITY && log.last_sequence > MOVEMENT_CAPACITY);
     uint32_t first = log.last_sequence - log.count + 1;
@@ -376,6 +388,7 @@ static void test_clear_records(void)
     uint32_t clock;
     assert(movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == saved.theme && settings.volume == saved.volume && settings.brightness == saved.brightness);
+    assert(settings.record_guard_disabled);
     assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
     const uint32_t imported[] = {17, 29};
     assert(movement_store_import(&log, imported, 2) == ESP_OK);

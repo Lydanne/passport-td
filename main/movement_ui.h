@@ -31,7 +31,7 @@ typedef enum {
     MOVEMENT_NOTICE_NONE, MOVEMENT_NOTICE_SAVED, MOVEMENT_NOTICE_UNDONE,
     MOVEMENT_NOTICE_CLOCK_SET, MOVEMENT_NOTICE_NO_RECORD, MOVEMENT_NOTICE_INPUT_LOST,
     MOVEMENT_NOTICE_SETTINGS_SAVED, MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED,
-    MOVEMENT_NOTICE_CLEARED,
+    MOVEMENT_NOTICE_CLEARED, MOVEMENT_NOTICE_RECORD_TOO_SOON,
 } movement_notice_t;
 
 typedef struct {
@@ -45,7 +45,7 @@ typedef struct {
     uint32_t history[MOVEMENT_HISTORY_ROWS];
     movement_menu_item_t menu_item;
     movement_settings_t settings;
-    movement_setting_field_t setting_field;
+    movement_settings_editor_t setting_editor;
     movement_clear_view_t clear;
     unsigned clear_count;
     movement_date_t edit_date;

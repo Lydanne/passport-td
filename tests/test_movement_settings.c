@@ -5,67 +5,99 @@
 
 static void test_selection(void)
 {
-    movement_setting_field_t field = MOVEMENT_SETTING_THEME;
+    movement_settings_editor_t editor = {.field = MOVEMENT_SETTING_THEME};
+    movement_settings_t settings = MOVEMENT_SETTINGS_DEFAULT;
     const movement_setting_field_t down[] = {
-        MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_BRIGHTNESS, MOVEMENT_SETTING_SAVE,
-        MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_THEME,
+        MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_BRIGHTNESS, MOVEMENT_SETTING_RECORD_GUARD,
+        MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_THEME,
     };
     const movement_setting_field_t up[] = {
-        MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_BRIGHTNESS,
-        MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_THEME,
+        MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_RECORD_GUARD,
+        MOVEMENT_SETTING_BRIGHTNESS, MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_THEME,
     };
     for (unsigned i = 0; i < sizeof(down) / sizeof(down[0]); ++i) {
-        field = movement_settings_move(field, false);
-        assert(field == down[i]);
+        movement_settings_arrow(&editor, &settings, false);
+        assert(editor.field == down[i] && !editor.editing);
     }
     for (unsigned i = 0; i < sizeof(up) / sizeof(up[0]); ++i) {
-        field = movement_settings_move(field, true);
-        assert(field == up[i]);
+        movement_settings_arrow(&editor, &settings, true);
+        assert(editor.field == up[i] && !editor.editing);
     }
+    assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 70 && settings.brightness == 65);
+    assert(!settings.record_guard_disabled);
 }
 
-static void test_editing(void)
+static void test_confirm_and_cancel(void)
 {
     movement_settings_t settings = MOVEMENT_SETTINGS_DEFAULT;
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_THEME) == MOVEMENT_SETTINGS_STAY);
-    assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 70 && settings.brightness == 65);
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_THEME) == MOVEMENT_SETTINGS_STAY);
-    assert(settings.theme == MOVEMENT_THEME_PINK);
+    movement_settings_editor_t editor = {.field = MOVEMENT_SETTING_THEME};
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    assert(editor.editing && settings.theme == MOVEMENT_THEME_PINK);
+    movement_settings_arrow(&editor, &settings, true);
+    assert(editor.field == MOVEMENT_SETTING_THEME && settings.theme == MOVEMENT_THEME_DARK);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    assert(!editor.editing && settings.theme == MOVEMENT_THEME_DARK);
 
-    settings.volume = 0;
-    for (unsigned expected = 10; expected <= 100; expected += 10) {
-        assert(movement_settings_activate(&settings, MOVEMENT_SETTING_VOLUME) == MOVEMENT_SETTINGS_STAY);
-        assert(settings.volume == expected);
-    }
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_VOLUME) == MOVEMENT_SETTINGS_STAY);
-    assert(settings.volume == 0 && settings.brightness == 65);
-
-    settings.brightness = MOVEMENT_BRIGHTNESS_MIN;
-    for (unsigned expected = MOVEMENT_BRIGHTNESS_MIN + 5; expected <= 100; expected += 5) {
-        assert(movement_settings_activate(&settings, MOVEMENT_SETTING_BRIGHTNESS) == MOVEMENT_SETTINGS_STAY);
-        assert(settings.brightness == expected);
-    }
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_BRIGHTNESS) == MOVEMENT_SETTINGS_STAY);
-    assert(settings.brightness == MOVEMENT_BRIGHTNESS_MIN && settings.volume == 0);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(editor.field == MOVEMENT_SETTING_VOLUME && settings.volume == 70);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(editor.editing && settings.volume == 60);
+    movement_settings_cancel_field(&editor, &settings);
+    assert(!editor.editing && editor.field == MOVEMENT_SETTING_VOLUME && settings.volume == 70);
+    assert(settings.theme == MOVEMENT_THEME_DARK);
 }
 
-static void test_saved_values_and_actions(void)
+static void test_values_and_actions(void)
 {
-    movement_settings_t settings = { .theme = MOVEMENT_THEME_DARK, .volume = 97, .brightness = 98 };
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_SAVE) == MOVEMENT_SETTINGS_SAVE);
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_CLEAR) == MOVEMENT_SETTINGS_OPEN_CLEAR);
-    assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 97 && settings.brightness == 98);
+    movement_settings_t settings = {.theme = MOVEMENT_THEME_DARK, .volume = 97, .brightness = 98};
+    movement_settings_editor_t editor = {.field = MOVEMENT_SETTING_VOLUME};
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    movement_settings_arrow(&editor, &settings, true);
+    movement_settings_arrow(&editor, &settings, true);
+    assert(settings.volume == 100);
+    for (unsigned i = 0; i < 11; ++i) {
+        movement_settings_arrow(&editor, &settings, false);
+    }
+    assert(settings.volume == 0);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
 
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_VOLUME) == MOVEMENT_SETTINGS_STAY);
-    assert(movement_settings_activate(&settings, MOVEMENT_SETTING_BRIGHTNESS) == MOVEMENT_SETTINGS_STAY);
-    assert(settings.volume == 100 && settings.brightness == 100);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(editor.field == MOVEMENT_SETTING_BRIGHTNESS);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    movement_settings_arrow(&editor, &settings, true);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(settings.brightness == 95);
+    for (unsigned i = 0; i < 16; ++i) {
+        movement_settings_arrow(&editor, &settings, false);
+    }
+    assert(settings.brightness == MOVEMENT_BRIGHTNESS_MIN);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+
+    movement_settings_arrow(&editor, &settings, false);
+    assert(editor.field == MOVEMENT_SETTING_RECORD_GUARD);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    assert(editor.editing && !settings.record_guard_disabled);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(settings.record_guard_disabled);
+    movement_settings_arrow(&editor, &settings, true);
+    assert(!settings.record_guard_disabled);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY);
+    assert(!editor.editing && settings.record_guard_disabled);
+
+    movement_settings_arrow(&editor, &settings, false);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_SAVE && !editor.editing);
+    movement_settings_arrow(&editor, &settings, false);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_OPEN_CLEAR && !editor.editing);
+    assert(settings.volume == 0 && settings.brightness == MOVEMENT_BRIGHTNESS_MIN && settings.record_guard_disabled);
 }
 
 int main(void)
 {
     test_selection();
-    test_editing();
-    test_saved_values_and_actions();
-    puts("Movement settings navigation, value cycling and action selection: PASS");
+    test_confirm_and_cancel();
+    test_values_and_actions();
+    puts("Movement settings navigation, edit confirmation, cancellation and protection toggle: PASS");
     return 0;
 }

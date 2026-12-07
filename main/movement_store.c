@@ -14,7 +14,7 @@
 #define CLEAR_KEY "pending_clear"
 #define SETTINGS_KEY "settings"
 
-enum { SETTINGS_VERSION = 1 };
+enum { SETTINGS_VERSION_LEGACY = 1, SETTINGS_VERSION = 2, SETTINGS_GUARD_DISABLED = 0x80 };
 
 typedef struct {
     uint32_t before;
@@ -229,12 +229,23 @@ esp_err_t movement_store_get_settings(movement_settings_t *settings)
     if (error != ESP_OK) {
         return error;
     }
+    unsigned version = value >> 24;
+    if (version != SETTINGS_VERSION_LEGACY && version != SETTINGS_VERSION) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    unsigned theme_flags = (value >> 16) & 0xff;
+    bool guard_disabled = false;
+    if (version == SETTINGS_VERSION) {
+        guard_disabled = (theme_flags & SETTINGS_GUARD_DISABLED) != 0;
+        theme_flags &= ~SETTINGS_GUARD_DISABLED;
+    }
     movement_settings_t decoded = {
-        .theme = (movement_theme_t)((value >> 16) & 0xff),
+        .theme = (movement_theme_t)theme_flags,
         .volume = (uint8_t)(value >> 8),
         .brightness = (uint8_t)value,
+        .record_guard_disabled = guard_disabled,
     };
-    if ((value >> 24) != SETTINGS_VERSION || !settings_valid(decoded)) {
+    if (!settings_valid(decoded)) {
         return ESP_ERR_INVALID_STATE;
     }
     *settings = decoded;
@@ -246,8 +257,9 @@ esp_err_t movement_store_set_settings(movement_settings_t settings)
     if (!settings_valid(settings)) {
         return ESP_ERR_INVALID_ARG;
     }
-    // Version, theme, volume and brightness are committed together as a scalar.
-    uint32_t value = (uint32_t)SETTINGS_VERSION << 24 | (uint32_t)settings.theme << 16 |
+    // Commit the version and all settings together as a scalar.
+    uint32_t theme_flags = settings.theme | (settings.record_guard_disabled ? SETTINGS_GUARD_DISABLED : 0);
+    uint32_t value = (uint32_t)SETTINGS_VERSION << 24 | theme_flags << 16 |
                      (uint32_t)settings.volume << 8 | settings.brightness;
     esp_err_t error = nvs_set_u32(s_store, SETTINGS_KEY, value);
     return error == ESP_OK ? nvs_commit(s_store) : error;

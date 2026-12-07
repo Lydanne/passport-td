@@ -163,6 +163,17 @@ bool movement_log_latest(const movement_log_t *log, uint32_t *stamp)
     return true;
 }
 
+bool movement_log_has_recent_record(const movement_log_t *log, uint32_t now)
+{
+    for (unsigned i = 0; i < log->count; ++i) {
+        uint32_t stamp = newest_first(log, i);
+        if (stamp <= now && now - stamp < MOVEMENT_RECORD_GUARD_SECONDS) {
+            return true;
+        }
+    }
+    return false;
+}
+
 movement_home_stats_t movement_home_stats(const movement_log_t *log, uint32_t now)
 {
     movement_home_stats_t result = {0};

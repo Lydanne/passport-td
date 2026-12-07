@@ -48,6 +48,10 @@ static atomic_bool s_wake_redraw_pending;
 static movement_log_t s_log;
 static movement_view_t s_view = {.battery = -1, .selected_day = -1, .settings = MOVEMENT_SETTINGS_DEFAULT};
 static movement_settings_t s_settings_before_edit;
+static struct {
+    uint32_t sequence;
+    int64_t at;
+} s_last_manual_record;
 static uint32_t s_clock_seed;
 static movement_clock_sample_t s_clock;
 static int64_t s_notice_until;
@@ -277,6 +281,7 @@ static void leave_transfer(bool directly_home)
 static void cancel_settings(movement_page_t destination)
 {
     s_view.settings = s_settings_before_edit;
+    s_view.setting_editor.editing = false;
     s_view.page = destination;
 }
 
@@ -325,6 +330,18 @@ static void save_import(void)
     }
 }
 
+static bool record_too_soon(uint32_t stamp, int64_t at)
+{
+    if (s_view.settings.record_guard_disabled) {
+        return false;
+    }
+    // Within this boot, recalibration cannot change the elapsed time since recording.
+    if (s_last_manual_record.sequence) {
+        return at - s_last_manual_record.at < MOVEMENT_RECORD_GUARD_SECONDS * SECOND_US;
+    }
+    return movement_log_has_recent_record(&s_log, stamp);
+}
+
 static void home_action(key_action_t key)
 {
     uint32_t stamp;
@@ -340,7 +357,11 @@ static void home_action(key_action_t key)
     } else if (s_view.store_ready) {
         if (!clock_at(key.received_at, &stamp)) {
             open_clock(false, key.received_at);
+        } else if (record_too_soon(stamp, key.received_at)) {
+            notice(MOVEMENT_NOTICE_RECORD_TOO_SOON);
         } else if (store_result(movement_store_append(&s_log, stamp))) {
+            s_last_manual_record.sequence = s_log.last_sequence;
+            s_last_manual_record.at = key.received_at;
             notice(MOVEMENT_NOTICE_SAVED);
             movement_sound_saved(s_view.settings.volume);
         }
@@ -397,19 +418,24 @@ static void open_clear_records(void)
 
 static void settings_action(key_action_t key)
 {
+    movement_settings_editor_t *editor = &s_view.setting_editor;
     if (key.button != BSP_BTN_OK) {
-        s_view.setting_field = movement_settings_move(s_view.setting_field, key.button == BSP_BTN_UP);
+        movement_settings_arrow(editor, &s_view.settings, key.button == BSP_BTN_UP);
         return;
     }
     if (key.held) {
-        cancel_settings(MOVEMENT_MENU);
+        if (editor->editing) {
+            movement_settings_cancel_field(editor, &s_view.settings);
+        } else {
+            cancel_settings(MOVEMENT_MENU);
+        }
         return;
     }
     if (!s_view.store_ready) {
         return;
     }
 
-    switch (movement_settings_activate(&s_view.settings, s_view.setting_field)) {
+    switch (movement_settings_confirm(editor, &s_view.settings)) {
     case MOVEMENT_SETTINGS_SAVE:
         save_settings();
         break;
@@ -440,6 +466,7 @@ static void clear_records_action(key_action_t key)
 static void clear_records(void)
 {
     if (store_result(movement_store_clear(&s_log))) {
+        s_last_manual_record.sequence = 0;
         notice(MOVEMENT_NOTICE_CLEARED);
     }
     s_view.page = MOVEMENT_SETTINGS;
@@ -543,7 +570,7 @@ static void handle_action(key_action_t key)
                 break;
             case MOVEMENT_MENU_SETTINGS:
                 s_settings_before_edit = s_view.settings;
-                s_view.setting_field = MOVEMENT_SETTING_THEME;
+                s_view.setting_editor = (movement_settings_editor_t){.field = MOVEMENT_SETTING_THEME};
                 s_view.page = MOVEMENT_SETTINGS;
                 break;
             }
@@ -552,6 +579,9 @@ static void handle_action(key_action_t key)
     case MOVEMENT_UNDO:
         if (key.button == BSP_BTN_OK && s_view.store_ready) {
             if (store_result(movement_store_undo(&s_log))) {
+                if (s_last_manual_record.sequence > s_log.last_sequence) {
+                    s_last_manual_record.sequence = 0;
+                }
                 notice(MOVEMENT_NOTICE_UNDONE);
             }
             s_view.page = MOVEMENT_HOME;
