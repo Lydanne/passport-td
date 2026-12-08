@@ -62,7 +62,7 @@ static void rejects_invalid_backups(void)
     assert(!movement_backup_read(data, size - 1, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
     assert(!movement_backup_read(data, size + 1, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
     assert(!movement_backup_read(data, size, roundtrip, NULL, 1, &count));
-    data[6] = 6;
+    data[6] = 8;
     assert(!movement_backup_read(data, size, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
     data[6] = 1;
     data[size - 1] ^= 1;
@@ -156,7 +156,7 @@ static void preserves_sources_and_merges_same_second_entries(void)
     assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && batch.count == 0);
     free(buffer);
 
-    log.automatic_data[movement_slot(1)] = UINT8_MAX;
+    log.automatic_data[movement_slot(1)] = MOVEMENT_RECORD_NO_SIGNAL_DATA - 1;
     assert(movement_backup_write(&log, data, size));
     assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &count));
 }
@@ -245,6 +245,63 @@ static void preserves_cleared_monitor_entries_in_details(void)
     assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &total));
 }
 
+static void preserves_minute_quality_and_old_entry_types(void)
+{
+    log = (movement_log_t){0};
+    const movement_record_t entries[] = {
+        {.stamp = 60, .automatic_bpm = 145, .heart_quality = MOVEMENT_HEART_QUALITY_MEASURED},
+        {.stamp = 120, .automatic_bpm = 146, .heart_quality = MOVEMENT_HEART_QUALITY_INFERRED},
+        {.stamp = 180, .heart_quality = MOVEMENT_HEART_QUALITY_MISSING},
+        {.stamp = 240, .automatic_bpm = 152, .detail_only = true},
+        {.stamp = 180},
+    };
+    for (unsigned i = 0; i < sizeof(entries) / sizeof(*entries); ++i) {
+        assert(movement_log_append_record(&log, entries[i]));
+    }
+    const size_t size = movement_backup_size(&log);
+    assert(movement_backup_write(&log, data, size) && data[6] == 6);
+    movement_backup_batch_t batch = {.stamps = roundtrip, .automatic_data = automatic_bpm};
+    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_data, MOVEMENT_CAPACITY, &batch.count));
+    assert(batch.count == sizeof(entries) / sizeof(*entries));
+    for (unsigned i = 0; i < batch.count; ++i) {
+        movement_record_t record = movement_record_from_data(roundtrip[i], automatic_bpm[i]);
+        assert(record.stamp == entries[i].stamp && record.heart_quality == entries[i].heart_quality);
+        assert(record.automatic_bpm == entries[i].automatic_bpm && record.detail_only == entries[i].detail_only);
+    }
+    // A legacy estimate at the same time still matches, but a manual record cannot cover a missing minute.
+    automatic_bpm[0] &= ~MOVEMENT_RECORD_HEART_MEASURED;
+    assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && !batch.count);
+    log = (movement_log_t){0};
+    assert(movement_log_append(&log, entries[4].stamp));
+    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_data, MOVEMENT_CAPACITY, &batch.count));
+    assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && batch.count == 4);
+    assert(movement_record_from_data(roundtrip[2], automatic_bpm[2]).heart_quality == MOVEMENT_HEART_QUALITY_MISSING);
+    data[6] = 5;
+    assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &batch.count));
+}
+
+static void preserves_estimated_minutes_with_measured_minutes(void)
+{
+    log = (movement_log_t){0};
+    const movement_record_t estimated = {
+        .stamp = 60, .automatic_bpm = 146, .heart_quality = MOVEMENT_HEART_QUALITY_ESTIMATED,
+    };
+    assert(movement_log_append_record(&log, estimated));
+    assert(movement_log_append_record(&log, (movement_record_t){
+        .stamp = 120, .automatic_bpm = 145, .heart_quality = MOVEMENT_HEART_QUALITY_MEASURED,
+    }));
+    const size_t size = movement_backup_size(&log);
+    assert(movement_backup_write(&log, data, size) && data[6] == 7);
+    unsigned count;
+    assert(movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &count) && count == 2);
+    movement_record_t restored = movement_record_from_data(roundtrip[0], automatic_bpm[0]);
+    assert(restored.stamp == estimated.stamp && restored.automatic_bpm == estimated.automatic_bpm);
+    assert(restored.heart_quality == MOVEMENT_HEART_QUALITY_ESTIMATED);
+    assert(movement_record_from_data(roundtrip[1], automatic_bpm[1]).heart_quality == MOVEMENT_HEART_QUALITY_MEASURED);
+    data[6] = 6;
+    assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &count));
+}
+
 int main(void)
 {
     preserves_timestamps_and_entry_order();
@@ -254,6 +311,8 @@ int main(void)
     preserves_sources_and_merges_same_second_entries();
     preserves_motion_candidates();
     preserves_cleared_monitor_entries_in_details();
+    preserves_minute_quality_and_old_entry_types();
+    preserves_estimated_minutes_with_measured_minutes();
     handles_maximum_mixed_backup();
     puts("Movement backup compatibility, detail-only records and idempotent merge: PASS");
 }

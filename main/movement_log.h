@@ -17,6 +17,11 @@ enum {
     MOVEMENT_REFERENCE_LOOKBACK_DAYS = 14,
     MOVEMENT_REFERENCE_MIN_DAYS = 3,
     MOVEMENT_RECORD_DETAIL_ONLY = 1 << 8,
+    // Bits 9 and 10 encode one quality value.
+    MOVEMENT_RECORD_HEART_MEASURED = 1 << 9,
+    MOVEMENT_RECORD_HEART_INFERRED = 1 << 10,
+    MOVEMENT_RECORD_HEART_ESTIMATED = MOVEMENT_RECORD_HEART_MEASURED | MOVEMENT_RECORD_HEART_INFERRED,
+    MOVEMENT_RECORD_NO_SIGNAL_DATA = UINT8_MAX,
 };
 
 typedef struct {
@@ -34,12 +39,18 @@ bool movement_stamp_valid(uint32_t stamp);
 movement_date_t movement_date_decode(uint32_t stamp);
 void movement_date_adjust(movement_date_t *date, movement_date_field_t field, int step);
 
+typedef enum {
+    MOVEMENT_HEART_QUALITY_UNSPECIFIED, MOVEMENT_HEART_QUALITY_MEASURED,
+    MOVEMENT_HEART_QUALITY_INFERRED, MOVEMENT_HEART_QUALITY_MISSING, MOVEMENT_HEART_QUALITY_ESTIMATED,
+} movement_heart_quality_t;
+
 typedef struct {
     uint32_t stamp;
-    uint8_t automatic_bpm; // Zero means the optional automatic field is absent.
+    uint8_t automatic_bpm; // Zero when no BPM was estimated.
     bool suspected_movement;
     bool movement_saved;
     bool detail_only;
+    movement_heart_quality_t heart_quality;
 } movement_record_t;
 
 bool movement_record_valid(movement_record_t record);
@@ -48,7 +59,17 @@ static inline bool movement_record_pending(movement_record_t record)
     return record.suspected_movement && !record.movement_saved;
 }
 
-// The low byte preserves BPM and review state. Bit 8 marks records kept only in details.
+static inline bool movement_record_is_heart(movement_record_t record)
+{
+    return record.automatic_bpm || record.heart_quality == MOVEMENT_HEART_QUALITY_MISSING;
+}
+
+static inline bool movement_record_visible_in_details(movement_record_t record)
+{
+    return record.heart_quality != MOVEMENT_HEART_QUALITY_MISSING && !movement_record_pending(record);
+}
+
+// The low byte preserves BPM, review state or a missing minute. The upper bits carry record flags.
 uint16_t movement_record_automatic_data(movement_record_t record);
 movement_record_t movement_record_from_data(uint32_t stamp, uint16_t automatic_data);
 
@@ -73,6 +94,8 @@ bool movement_log_append(movement_log_t *log, uint32_t stamp);
 bool movement_log_append_record(movement_log_t *log, movement_record_t record);
 bool movement_log_undo(movement_log_t *log);
 bool movement_log_latest(const movement_log_t *log, uint32_t *stamp);
+// Most recent entry visible in the general record details.
+bool movement_log_latest_entry(const movement_log_t *log, movement_record_t *record, uint32_t *sequence);
 bool movement_log_contains(const movement_log_t *log, uint32_t sequence);
 // The index is in newest-first insertion order and must be below log->count.
 movement_record_t movement_log_newest(const movement_log_t *log, unsigned index);

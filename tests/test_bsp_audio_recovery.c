@@ -241,8 +241,8 @@ void esp_codec_dev_delete(esp_codec_dev_handle_t dev) {
     free(dev);
 }
 int esp_codec_dev_set_in_gain(esp_codec_dev_handle_t dev, float gain) {
-    assert(gain == 30.0f);
-    (void)codec_write((struct test_codec *)dev->codec, 0x16, 0x0a);
+    assert(gain >= 0 && gain <= 42 && (unsigned)gain % 6 == 0);
+    (void)codec_write((struct test_codec *)dev->codec, 0x16, (uint8_t)(gain / 6));
     return ESP_OK;
 }
 int esp_codec_dev_set_out_vol(esp_codec_dev_handle_t dev, int volume) {
@@ -282,9 +282,17 @@ static void assert_active(void) {
 
 int main(void) {
     fresh();
+    assert(bsp_audio_set_input_gain(42) == ESP_ERR_INVALID_STATE);
     bsp_audio_set_volume(43);
     assert(bsp_audio_set_format(16000, 16, 1) == ESP_OK);
     assert_active();
+    assert(registers[0x16] == 5);
+    assert(bsp_audio_set_input_gain(41) == ESP_ERR_INVALID_ARG);
+    assert(bsp_audio_set_input_gain(48) == ESP_ERR_INVALID_ARG);
+    assert(bsp_audio_set_input_gain(42) == ESP_OK && registers[0x16] == 7);
+    fault(0x16, 6, 1);
+    assert(bsp_audio_set_input_gain(36) == ESP_FAIL && registers[0x16] == 7);
+    assert(bsp_audio_set_input_gain(36) == ESP_OK && registers[0x16] == 6);
     uint32_t overruns = bsp_audio_rx_overruns();
     assert(rx_callbacks.on_recv_q_ovf);
     assert(!rx_callbacks.on_recv_q_ovf(&rx_channel, NULL, NULL));
@@ -293,7 +301,8 @@ int main(void) {
     assert(bsp_audio_set_format(16000, 16, 1) == ESP_OK);
     assert(codec_creations == created); // Same-format reuse remains cheap.
     assert(bsp_audio_set_format(8000, 16, 1) == ESP_OK);
-    assert(tx_channel.hz == 8000 && rx_channel.hz == 8000);
+    assert(tx_channel.hz == 8000 && rx_channel.hz == 8000 && registers[0x16] == 5);
+    assert(bsp_audio_set_input_gain(42) == ESP_OK && registers[0x16] == 7);
     read_reg0e_reserved_zero = true;
     assert(bsp_audio_sleep() == ESP_OK);
     assert(registers[0x45] == 0x01); // Nothing writes weaker suspend after force-sleep.
@@ -302,7 +311,7 @@ int main(void) {
     assert(bsp_audio_sleep() == ESP_OK);
     assert(bsp_audio_wake() == ESP_OK);
     assert(codec_creations == created + 1 && ctrl_creations == controls && ctrl_deletions == deleted);
-    assert(tx_channel.hz == 8000 && registers[0x32] == 43);
+    assert(tx_channel.hz == 8000 && registers[0x32] == 43 && registers[0x16] == 5);
     assert_active();
 
     fresh();
@@ -330,7 +339,7 @@ int main(void) {
 
     // Actual start failure and an error swallowed by set_fs are both rejected.
     const int failing_regs[] = { 0x0d, 0x02, 0x16, 0x32 };
-    const int failing_values[] = { 0x01, 0x12, 0x0a, 0x00 };
+    const int failing_values[] = { 0x01, 0x12, 0x05, 0x00 };
     for (size_t i = 0; i < sizeof(failing_regs) / sizeof(failing_regs[0]); ++i) {
         fresh();
         fault(failing_regs[i], failing_values[i], 1);

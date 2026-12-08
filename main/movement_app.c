@@ -27,6 +27,8 @@
 #define INPUT_POLL_MS 150
 #define DIM_PERCENT 12
 #define HEART_RETRY_US (2 * SECOND_US)
+#define HEART_FINISH_WAIT_US SECOND_US
+#define HEART_SESSION_SECONDS (MOVEMENT_HEART_SESSION_MINUTES * MOVEMENT_HEART_MINUTE_SECONDS)
 
 _Static_assert(BSP_BTN_COUNT <= 32, "Movement idle state stores buttons as bits");
 
@@ -56,14 +58,16 @@ static struct {
 static uint32_t s_clock_seed;
 static movement_clock_sample_t s_clock;
 static movement_heart_session_t s_heart_session;
+static bool s_heart_waiting_start;
 static int64_t s_heart_retry_at, s_heart_saved_until;
 static uint32_t s_heart_review_through;
+static movement_page_t s_heart_exit_from, s_heart_exit_to;
 static uint32_t s_history_sequences[MOVEMENT_HISTORY_ROWS];
 static uint32_t s_record_sequence;
 static int64_t s_notice_until;
 static int s_week_first, s_week_latest;
 static bool s_details_from_today;
-static bool s_clock_from_menu;
+static bool s_clock_from_menu, s_clock_from_heart;
 static movement_backup_batch_t s_pending_backup;
 static movement_page_t s_transfer_exit_page;
 static movement_backup_view_t s_after_close;
@@ -127,46 +131,100 @@ static bool set_clock(movement_clock_sample_t sample, int64_t at)
     return true;
 }
 
-static bool save_heart_estimates(void)
+static bool save_heart_estimates(int64_t now)
 {
     bool saved = false;
+    bool audible = false;
+    int64_t cutoff = now < s_heart_session.end_us ? now : s_heart_session.end_us;
     movement_heart_estimate_t estimate;
-    while (s_view.store_ready && movement_sound_take_heart_estimate(&estimate)) {
+    while (s_view.store_ready && movement_store_heart_has_room(&s_log) &&
+           movement_sound_take_heart_estimate(cutoff, &estimate)) {
         uint32_t stamp;
-        if (!clock_at(estimate.at_us, &stamp) ||
-            !movement_heart_session_record_estimate(&s_heart_session, estimate.at_us, estimate.suspected_movement)) {
+        if (!clock_at(estimate.at_us, &stamp)) {
             continue;
         }
-        movement_record_t record = {.stamp = stamp, .automatic_bpm = estimate.bpm,
-                                    .suspected_movement = estimate.suspected_movement};
+        movement_heart_quality_t quality = MOVEMENT_HEART_QUALITY_MEASURED;
+        if (!estimate.bpm) {
+            quality = MOVEMENT_HEART_QUALITY_MISSING;
+        } else if (estimate.estimated) {
+            quality = MOVEMENT_HEART_QUALITY_ESTIMATED;
+        } else if (estimate.inferred) {
+            quality = MOVEMENT_HEART_QUALITY_INFERRED;
+        }
+        movement_record_t record = {
+            .stamp = stamp, .automatic_bpm = estimate.bpm, .suspected_movement = estimate.suspected_movement,
+            .heart_quality = quality,
+        };
         if (!store_result(movement_store_append_record(&s_log, record))) {
             break;
         }
-        s_view.heart_saved_bpm = estimate.bpm;
-        s_view.heart = MOVEMENT_HEART_SAVED;
+        s_view.heart = estimate.bpm ? MOVEMENT_HEART_SAVED : MOVEMENT_HEART_LOW_SIGNAL;
         s_heart_saved_until = esp_timer_get_time() + 3 * SECOND_US;
         saved = true;
+        audible |= estimate.bpm != 0;
     }
-    if (saved) {
+    if (audible) {
         movement_sound_saved(s_view.settings.volume);
     }
     return saved;
 }
 
-static void stop_heart_check(void)
+static void align_heart_session_to_capture(void)
+{
+    if (s_heart_waiting_start && s_view.heart_capturing) {
+        int64_t deadline = movement_sound_heart_deadline();
+        if (deadline) {
+            s_heart_session.end_us = deadline;
+            s_heart_waiting_start = false;
+        }
+    }
+}
+
+static void stop_heart_check(int64_t now)
 {
     if (s_view.heart_capturing) {
         movement_sound_cancel_heart_check();
-        save_heart_estimates();
+        align_heart_session_to_capture();
+        save_heart_estimates(now);
         s_view.heart_diagnostics = movement_sound_heart_diagnostics();
         s_view.heart_capturing = false;
         s_view.heart = MOVEMENT_HEART_READY;
     }
 }
 
+static bool leaving_heart_monitoring(void)
+{
+    switch (s_view.page) {
+    case MOVEMENT_HEART_CHECK:
+    case MOVEMENT_HEART_HISTORY:
+    case MOVEMENT_HEART_TREND:
+    case MOVEMENT_HEART_WAVEFORM:
+    case MOVEMENT_HEART_CLEAR:
+    case MOVEMENT_HEART_REVIEW:
+    case MOVEMENT_HEART_SETTINGS:
+        return true;
+    case MOVEMENT_CLOCK:
+        return s_clock_from_heart;
+    default:
+        return false;
+    }
+}
+
+static void request_exit(movement_page_t destination)
+{
+    if (!leaving_heart_monitoring()) {
+        s_view.page = destination;
+        return;
+    }
+    s_heart_exit_from = s_view.page;
+    s_heart_exit_to = destination;
+    s_view.heart_exit = MOVEMENT_HEART_EXIT_CANCEL;
+    s_view.page = MOVEMENT_HEART_EXIT;
+}
+
 static void open_clock(bool from_menu, int64_t at)
 {
-    stop_heart_check();
+    stop_heart_check(at);
     uint32_t seed = s_clock_seed;
     clock_at(at, &seed);
     s_view.clock_editor = (movement_clock_editor_t){
@@ -175,16 +233,23 @@ static void open_clock(bool from_menu, int64_t at)
     };
     s_view.clock_editor.date.second = 0;
     s_clock_from_menu = from_menu;
+    s_clock_from_heart = s_view.page == MOVEMENT_HEART_CHECK;
     s_view.page = MOVEMENT_CLOCK;
+}
+
+static void close_clock_editor(movement_page_t destination)
+{
+    s_view.page = s_clock_from_heart ? MOVEMENT_HEART_CHECK : destination;
+    s_clock_from_heart = false;
 }
 
 static void confirm_clock(int64_t at)
 {
     uint32_t stamp;
-    if (movement_date_encode(s_view.clock_editor.date, &stamp)) {
-        set_clock((movement_clock_sample_t){.stamp = stamp, .started_at_us = at}, at);
+    if (movement_date_encode(s_view.clock_editor.date, &stamp) &&
+        set_clock((movement_clock_sample_t){.stamp = stamp, .started_at_us = at}, at)) {
+        close_clock_editor(MOVEMENT_HOME);
     }
-    s_view.page = MOVEMENT_HOME;
 }
 
 static int week_end_for(int day)
@@ -252,7 +317,7 @@ static void close_transfer(movement_backup_view_t result)
 static void open_transfer(bool phone_clock)
 {
     // Pause the monitor before the HTTP worker gains access to the journal.
-    stop_heart_check();
+    stop_heart_check(esp_timer_get_time());
     s_view.page = MOVEMENT_BACKUP;
     s_view.backup = MOVEMENT_BACKUP_ONLINE;
     s_view.phone_clock = phone_clock;
@@ -379,7 +444,7 @@ static void cancel_settings(movement_page_t destination)
 
 static void return_home(void)
 {
-    if (s_view.heart_saving || s_view.record_saving) {
+    if (s_view.heart_saving || s_view.record_saving || s_view.page == MOVEMENT_HEART_EXIT) {
         return;
     }
     if (s_view.page == MOVEMENT_BACKUP) {
@@ -390,7 +455,7 @@ static void return_home(void)
     } else if (s_view.page == MOVEMENT_SETTINGS || s_view.page == MOVEMENT_CLEAR_RECORDS) {
         cancel_settings(MOVEMENT_HOME);
     } else {
-        s_view.page = MOVEMENT_HOME;
+        request_exit(MOVEMENT_HOME);
     }
 }
 
@@ -456,18 +521,21 @@ static void clock_action(key_action_t key)
     }
     movement_clock_editor_t *editor = &s_view.clock_editor;
     bool record = s_view.page == MOVEMENT_RECORD_TIME;
-    if (key.button != BSP_BTN_OK) {
-        movement_clock_arrow(editor, key.button == BSP_BTN_UP, key.held);
-        return;
-    }
-    if (key.held) {
+    if (key.button == BSP_BTN_OK && key.held) {
         if (editor->editing) {
             movement_clock_cancel_field(editor);
         } else if (record) {
             s_view.page = MOVEMENT_RECORD_ACTIONS;
         } else {
-            s_view.page = s_clock_from_menu ? MOVEMENT_MENU : MOVEMENT_HOME;
+            close_clock_editor(s_clock_from_menu ? MOVEMENT_MENU : MOVEMENT_HOME);
         }
+        return;
+    }
+    if (!s_view.store_ready) {
+        return;
+    }
+    if (key.button != BSP_BTN_OK) {
+        movement_clock_arrow(editor, key.button == BSP_BTN_UP, key.held);
         return;
     }
     if (movement_clock_confirm(editor)) {
@@ -555,6 +623,13 @@ static void save_record_change(void)
     s_view.page = MOVEMENT_TIMES;
 }
 
+static void open_settings(movement_page_t page, movement_setting_field_t initial_field)
+{
+    s_settings_before_edit = s_view.settings;
+    s_view.setting_editor = (movement_settings_editor_t){.field = initial_field};
+    s_view.page = page;
+}
+
 static void save_settings(void)
 {
     esp_err_t error = movement_store_set_settings(s_view.settings);
@@ -563,21 +638,25 @@ static void save_settings(void)
         notice(MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED);
         return;
     }
-    movement_sound_set_heart_movement_min_bpm(s_view.settings.heart_movement_min_bpm);
+    movement_sound_set_heart_settings(s_view.settings.heart_analysis_rate, s_view.settings.heart_movement_min_bpm,
+                                      s_view.settings.heart_min_coverage_seconds);
     notice(MOVEMENT_NOTICE_SETTINGS_SAVED);
-    s_view.page = MOVEMENT_MENU;
+    s_view.page = s_view.page == MOVEMENT_HEART_SETTINGS ? MOVEMENT_HEART_CHECK : MOVEMENT_MENU;
 }
 
-static void open_clear_records(void)
+static void open_clear_records(int64_t at)
 {
-    if (!s_log.count) {
+    bool heart = s_view.page == MOVEMENT_HEART_SETTINGS;
+    if (!heart && !s_log.count) {
         notice(MOVEMENT_NOTICE_NO_RECORD);
         return;
     }
-    stop_heart_check();
+    if (!heart) {
+        stop_heart_check(at);
+    }
     s_view.clear_count = s_log.count;
     s_view.clear = MOVEMENT_CLEAR_CANCEL;
-    s_view.page = MOVEMENT_CLEAR_RECORDS;
+    s_view.page = heart ? MOVEMENT_HEART_CLEAR : MOVEMENT_CLEAR_RECORDS;
 }
 
 static void settings_action(key_action_t key)
@@ -591,7 +670,7 @@ static void settings_action(key_action_t key)
         if (editor->editing) {
             movement_settings_cancel_field(editor, &s_view.settings);
         } else {
-            cancel_settings(MOVEMENT_MENU);
+            cancel_settings(s_view.page == MOVEMENT_HEART_SETTINGS ? MOVEMENT_HEART_CHECK : MOVEMENT_MENU);
         }
         return;
     }
@@ -604,7 +683,7 @@ static void settings_action(key_action_t key)
         save_settings();
         break;
     case MOVEMENT_SETTINGS_OPEN_CLEAR:
-        open_clear_records();
+        open_clear_records(key.received_at);
         break;
     case MOVEMENT_SETTINGS_STAY:
         break;
@@ -618,8 +697,11 @@ static void clear_records_action(key_action_t key)
     }
     if (key.button == BSP_BTN_OK) {
         if (key.held || s_view.clear == MOVEMENT_CLEAR_CANCEL) {
-            s_view.page = s_view.page == MOVEMENT_HEART_CLEAR ? MOVEMENT_HEART_CHECK : MOVEMENT_SETTINGS;
+            s_view.page = s_view.page == MOVEMENT_HEART_CLEAR ? MOVEMENT_HEART_SETTINGS : MOVEMENT_SETTINGS;
         } else {
+            if (s_view.page == MOVEMENT_HEART_CLEAR) {
+                stop_heart_check(key.received_at);
+            }
             s_view.clear = MOVEMENT_CLEAR_RUNNING;
         }
     } else if (!key.held) {
@@ -632,36 +714,69 @@ static void clear_records(void)
     if (store_result(movement_store_clear(&s_log))) {
         s_last_manual_record.sequence = 0;
         s_view.heart = MOVEMENT_HEART_READY;
-        s_view.heart_saved_bpm = 0;
         notice(MOVEMENT_NOTICE_CLEARED);
     }
     s_view.page = MOVEMENT_SETTINGS;
 }
 
-static void clear_heart_records(void)
+static bool clear_heart_records(void)
 {
-    if (store_result(movement_store_clear_heart(&s_log, &s_last_manual_record.sequence))) {
-        movement_sound_clear_heart_signal();
-        s_view.heart_diagnostics = (movement_heart_diagnostics_t){0};
-        s_view.heart_waveform.count = 0;
-        s_view.heart = MOVEMENT_HEART_CLEARED;
-        s_view.heart_saved_bpm = 0;
-        s_view.heart_movement_saved = 0;
-        s_view.heart_offset = 0;
-        s_view.heart_selected = MOVEMENT_HEART_START;
-        s_heart_review_through = 0;
-        s_heart_session.next_record_us = 0;
-        s_heart_retry_at = 0;
-    } else {
+    if (!s_view.store_ready ||
+        !store_result(movement_store_clear_heart(&s_log, &s_last_manual_record.sequence))) {
         s_view.heart = MOVEMENT_HEART_CLEAR_FAILED;
+        return false;
     }
-    s_view.page = MOVEMENT_HEART_CHECK;
+
+    movement_sound_clear_heart_signal();
+    s_view.heart_diagnostics = (movement_heart_diagnostics_t){0};
+    s_view.heart_waveform.count = 0;
+    s_view.heart = MOVEMENT_HEART_CLEARED;
+    s_view.heart_pending = 0;
+    s_view.heart_movement_saved = 0;
+    s_view.heart_offset = 0;
+    s_view.heart_count = 0;
+    s_view.heart_total = 0;
+    s_view.heart_selected = MOVEMENT_HEART_START;
+    s_heart_review_through = 0;
+    s_heart_retry_at = 0;
+    return true;
 }
 
-static void finish_heart_session(movement_heart_view_t status)
+static bool complete_pending_clear(void)
 {
-    stop_heart_check();
+    bool clearing_on_exit = s_view.page == MOVEMENT_HEART_EXIT && s_view.heart_exit == MOVEMENT_HEART_EXIT_CLEARING;
+    bool clearing_in_settings = s_view.page == MOVEMENT_HEART_CLEAR && s_view.clear == MOVEMENT_CLEAR_RUNNING;
+    // Wait for the audio worker's final waveform before discarding the session data.
+    if ((clearing_on_exit || clearing_in_settings) && movement_sound_heart_state() == MOVEMENT_SOUND_HEART_STOPPING) {
+        return false;
+    }
+    if (clearing_on_exit) {
+        if (clear_heart_records()) {
+            s_view.page = s_heart_exit_to;
+        } else {
+            s_view.heart_exit = MOVEMENT_HEART_EXIT_FAILED;
+        }
+        return true;
+    }
+    if (clearing_in_settings) {
+        if (clear_heart_records()) {
+            notice(MOVEMENT_NOTICE_CLEARED);
+        }
+        s_view.page = MOVEMENT_HEART_SETTINGS;
+        return true;
+    }
+    if (s_view.page == MOVEMENT_CLEAR_RECORDS && s_view.clear == MOVEMENT_CLEAR_RUNNING) {
+        clear_records();
+        return true;
+    }
+    return false;
+}
+
+static void finish_heart_session(movement_heart_view_t status, int64_t now)
+{
+    stop_heart_check(now);
     s_heart_session = (movement_heart_session_t){0};
+    s_heart_waiting_start = false;
     s_view.heart_seconds_left = 0;
     s_view.heart_paused = false;
     s_view.heart = status;
@@ -671,38 +786,75 @@ static void finish_heart_session(movement_heart_view_t status)
     movement_sound_heart_stopped(s_view.settings.volume);
 }
 
+static void heart_exit_action(key_action_t key)
+{
+    if (s_view.heart_exit == MOVEMENT_HEART_EXIT_CLEARING) {
+        return;
+    }
+    if (s_view.heart_exit == MOVEMENT_HEART_EXIT_FAILED) {
+        if (key.button == BSP_BTN_OK) {
+            s_view.page = s_heart_exit_to;
+        }
+        return;
+    }
+    if (key.button != BSP_BTN_OK) {
+        if (!key.held) {
+            s_view.heart_exit = key.button == BSP_BTN_DOWN ? MOVEMENT_HEART_EXIT_ACCEPT : MOVEMENT_HEART_EXIT_CANCEL;
+        }
+        return;
+    }
+    if (key.held || s_view.heart_exit == MOVEMENT_HEART_EXIT_CANCEL) {
+        s_view.page = s_heart_exit_from;
+        return;
+    }
+    if (s_heart_exit_from == MOVEMENT_HEART_SETTINGS || s_heart_exit_from == MOVEMENT_HEART_CLEAR) {
+        cancel_settings(MOVEMENT_HEART_EXIT);
+    }
+    if (s_heart_session.end_us || s_heart_session.paused_us) {
+        finish_heart_session(MOVEMENT_HEART_STOPPED, key.received_at);
+    }
+    s_view.heart_exit = MOVEMENT_HEART_EXIT_CLEARING;
+}
+
 static void toggle_heart_session(int64_t at)
 {
     if (s_heart_session.end_us) {
-        stop_heart_check();
-        if (movement_heart_session_pause(&s_heart_session, at)) {
+        stop_heart_check(at);
+        // A key can arrive before the audio worker has finished preparing.
+        int64_t earliest_pause = s_heart_session.end_us - HEART_SESSION_SECONDS * SECOND_US;
+        int64_t pause_at = s_heart_waiting_start || at < earliest_pause ? earliest_pause : at;
+        if (movement_heart_session_pause(&s_heart_session, pause_at)) {
             s_view.heart_paused = true;
             s_view.heart = MOVEMENT_HEART_READY;
         } else {
-            finish_heart_session(MOVEMENT_HEART_FINISHED);
+            finish_heart_session(MOVEMENT_HEART_FINISHED, at);
         }
     } else if (s_view.store_ready) {
         uint32_t stamp;
-        if (!clock_at(at, &stamp)) {
+        if (!movement_store_heart_has_room(&s_log)) {
+            s_view.heart = MOVEMENT_HEART_STORAGE_FULL;
+        } else if (!clock_at(at, &stamp)) {
             open_clock(true, at);
         } else {
             if (s_heart_session.paused_us) {
                 movement_heart_session_resume(&s_heart_session, at);
             } else {
                 movement_heart_session_begin(&s_heart_session, at);
+                s_heart_waiting_start = true;
             }
             s_view.heart_paused = false;
             s_view.heart = MOVEMENT_HEART_READY;
             s_heart_retry_at = 0;
         }
     }
-    s_view.heart_seconds_left = movement_heart_session_seconds_left(&s_heart_session, at);
+    s_view.heart_seconds_left = s_heart_waiting_start ? HEART_SESSION_SECONDS :
+                               movement_heart_session_seconds_left(&s_heart_session, at);
 }
 
 static void heart_action(key_action_t key)
 {
     if (key.button == BSP_BTN_OK && key.held) {
-        s_view.page = MOVEMENT_MENU;
+        request_exit(MOVEMENT_MENU);
         return;
     }
     if (key.button != BSP_BTN_OK) {
@@ -718,7 +870,7 @@ static void heart_action(key_action_t key)
         toggle_heart_session(key.received_at);
         break;
     case MOVEMENT_HEART_STOP:
-        finish_heart_session(MOVEMENT_HEART_STOPPED);
+        finish_heart_session(MOVEMENT_HEART_STOPPED, key.received_at);
         break;
     case MOVEMENT_HEART_SHOW_TREND:
         s_view.heart_offset = 0;
@@ -727,18 +879,16 @@ static void heart_action(key_action_t key)
     case MOVEMENT_HEART_SHOW_WAVEFORM:
         s_view.page = MOVEMENT_HEART_WAVEFORM;
         break;
-    case MOVEMENT_HEART_CLEAR_RECORDS:
-        if (s_view.store_ready) {
-            stop_heart_check();
-            s_view.clear = MOVEMENT_CLEAR_CANCEL;
-            s_view.page = MOVEMENT_HEART_CLEAR;
-        }
-        break;
     case MOVEMENT_HEART_SAVE_MOVEMENT:
         if (!s_heart_session.end_us && s_view.store_ready && s_view.heart_pending) {
             s_heart_review_through = s_log.last_sequence;
             s_view.heart_offset = 0;
             s_view.page = MOVEMENT_HEART_REVIEW;
+        }
+        break;
+    case MOVEMENT_HEART_SHOW_SETTINGS:
+        if (s_view.store_ready) {
+            open_settings(MOVEMENT_HEART_SETTINGS, MOVEMENT_SETTING_HEART_ANALYSIS_RATE);
         }
         break;
     case MOVEMENT_HEART_ACTION_COUNT:
@@ -791,7 +941,7 @@ static bool update_heart_check(int64_t now)
                          diagnostics.analyzed_windows != s_view.heart_diagnostics.analyzed_windows ||
                          diagnostics.candidate_bpm != s_view.heart_diagnostics.candidate_bpm;
     s_view.heart_diagnostics = diagnostics;
-    bool saved = save_heart_estimates();
+    bool saved = save_heart_estimates(now);
     bool diagnostics_visible = s_view.page == MOVEMENT_HEART_CHECK || s_view.page == MOVEMENT_HEART_WAVEFORM;
     if (movement_sound_heart_state() == MOVEMENT_SOUND_HEART_ERROR) {
         s_view.heart_capturing = false;
@@ -799,7 +949,8 @@ static bool update_heart_check(int64_t now)
         s_heart_retry_at = now + HEART_RETRY_US;
         return saved || diagnostics_visible;
     }
-    if (s_view.heart == MOVEMENT_HEART_SAVED && now >= s_heart_saved_until) {
+    if ((s_view.heart == MOVEMENT_HEART_SAVED || s_view.heart == MOVEMENT_HEART_LOW_SIGNAL) &&
+        now >= s_heart_saved_until) {
         s_view.heart = MOVEMENT_HEART_LISTENING;
         meter_changed = true;
     }
@@ -808,9 +959,11 @@ static bool update_heart_check(int64_t now)
 
 static bool heart_capture_available(void)
 {
+    // Opening the confirmation must not resume capture from a page that suspended it.
+    movement_page_t page = s_view.page == MOVEMENT_HEART_EXIT ? s_heart_exit_from : s_view.page;
     return s_view.store_ready && s_view.clock_ready &&
-           s_view.page != MOVEMENT_BACKUP && s_view.page != MOVEMENT_CLOCK &&
-           s_view.page != MOVEMENT_CLEAR_RECORDS && s_view.page != MOVEMENT_HEART_CLEAR;
+           page != MOVEMENT_BACKUP && page != MOVEMENT_CLOCK &&
+           page != MOVEMENT_CLEAR_RECORDS && !(page == MOVEMENT_HEART_CLEAR && s_view.clear == MOVEMENT_CLEAR_RUNNING);
 }
 
 static bool update_heart_session(int64_t now)
@@ -818,23 +971,38 @@ static bool update_heart_session(int64_t now)
     if (!s_heart_session.end_us) {
         return false;
     }
+    align_heart_session_to_capture();
     unsigned seconds = movement_heart_session_seconds_left(&s_heart_session, now);
     if (!seconds) {
-        finish_heart_session(MOVEMENT_HEART_FINISHED);
+        // Let the worker publish its last DMA block. It still rejects audio received after the deadline.
+        if (s_view.heart_capturing && movement_sound_heart_state() == MOVEMENT_SOUND_HEART_RUNNING &&
+            now - s_heart_session.end_us < HEART_FINISH_WAIT_US) {
+            bool changed = s_view.heart_seconds_left != 0;
+            s_view.heart_seconds_left = 0;
+            return save_heart_estimates(now) || changed;
+        }
+        finish_heart_session(MOVEMENT_HEART_FINISHED, now);
         return true;
+    }
+    if (s_heart_waiting_start) {
+        seconds = HEART_SESSION_SECONDS;
     }
     bool changed = seconds != s_view.heart_seconds_left && s_view.page == MOVEMENT_HEART_CHECK;
     s_view.heart_seconds_left = seconds;
     if (s_view.heart_capturing) {
         changed |= update_heart_check(now);
+        if (!movement_store_heart_has_room(&s_log)) {
+            finish_heart_session(MOVEMENT_HEART_STORAGE_FULL, now);
+            return true;
+        }
         if (!heart_capture_available()) {
-            stop_heart_check();
+            stop_heart_check(now);
             return true;
         }
     }
     if (!s_view.heart_capturing && heart_capture_available() && now >= s_heart_retry_at &&
         movement_sound_heart_state() != MOVEMENT_SOUND_HEART_STOPPING) {
-        s_view.heart_capturing = movement_sound_start_heart_check(s_heart_session.end_us);
+        s_view.heart_capturing = movement_sound_start_heart_check(s_heart_session.end_us, s_heart_waiting_start);
         if (s_view.heart_capturing) {
             s_view.heart_diagnostics = movement_sound_heart_diagnostics();
             s_view.heart = MOVEMENT_HEART_LISTENING;
@@ -861,7 +1029,7 @@ static void handle_action(key_action_t key)
         record_options_action(key);
         return;
     }
-    if (s_view.page == MOVEMENT_SETTINGS) {
+    if (s_view.page == MOVEMENT_SETTINGS || s_view.page == MOVEMENT_HEART_SETTINGS) {
         settings_action(key);
         return;
     }
@@ -881,6 +1049,10 @@ static void handle_action(key_action_t key)
     }
     if (s_view.page == MOVEMENT_HEART_CHECK) {
         heart_action(key);
+        return;
+    }
+    if (s_view.page == MOVEMENT_HEART_EXIT) {
+        heart_exit_action(key);
         return;
     }
     if (s_view.page == MOVEMENT_HEART_WAVEFORM) {
@@ -963,9 +1135,7 @@ static void handle_action(key_action_t key)
         } else if (s_view.store_ready || s_view.menu_item == MOVEMENT_MENU_HEART_CHECK) {
             switch (s_view.menu_item) {
             case MOVEMENT_MENU_UNDO:
-                if (s_log.count) {
-                    s_record_sequence = s_log.last_sequence;
-                    s_view.selected_record = movement_log_newest(&s_log, 0);
+                if (movement_log_latest_entry(&s_log, &s_view.selected_record, &s_record_sequence)) {
                     s_view.page = MOVEMENT_UNDO;
                 } else {
                     notice(MOVEMENT_NOTICE_NO_RECORD);
@@ -983,9 +1153,7 @@ static void handle_action(key_action_t key)
                 s_view.page = MOVEMENT_HEART_GUIDE;
                 break;
             case MOVEMENT_MENU_SETTINGS:
-                s_settings_before_edit = s_view.settings;
-                s_view.setting_editor = (movement_settings_editor_t){.field = MOVEMENT_SETTING_THEME};
-                s_view.page = MOVEMENT_SETTINGS;
+                open_settings(MOVEMENT_SETTINGS, MOVEMENT_SETTING_THEME);
                 break;
             }
         }
@@ -1013,6 +1181,8 @@ static void handle_action(key_action_t key)
     case MOVEMENT_HEART_WAVEFORM:
     case MOVEMENT_HEART_CLEAR:
     case MOVEMENT_HEART_REVIEW:
+    case MOVEMENT_HEART_EXIT:
+    case MOVEMENT_HEART_SETTINGS:
     case MOVEMENT_RECORD_ACTIONS:
     case MOVEMENT_RECORD_TIME:
     case MOVEMENT_RECORD_DELETE:
@@ -1049,10 +1219,7 @@ static void refresh_heart_history(void)
 
 static bool refresh_view(int64_t now, bool redraw, bool waking)
 {
-    s_view.has_latest = s_log.count != 0;
-    if (s_view.has_latest) {
-        s_view.latest = movement_log_newest(&s_log, 0);
-    }
+    s_view.has_latest = movement_log_latest_entry(&s_log, &s_view.latest, NULL);
     if (viewing_today()) {
         int today = clock_at(now, &s_view.now) ? (int)(s_view.now / MOVEMENT_DAY) : -1;
         if (s_view.selected_day != today) {
@@ -1116,9 +1283,6 @@ static bool refresh_view(int64_t now, bool redraw, bool waking)
     case MOVEMENT_HEART_REVIEW:
         refresh_heart_history();
         break;
-    case MOVEMENT_HEART_WAVEFORM:
-        movement_sound_heart_waveform(&s_view.heart_waveform);
-        break;
     default:
         break;
     }
@@ -1174,7 +1338,8 @@ static void load_storage(void)
     if (settings_error != ESP_OK) {
         ESP_LOGW(TAG, "Using default settings: %s", esp_err_to_name(settings_error));
     }
-    movement_sound_set_heart_movement_min_bpm(s_view.settings.heart_movement_min_bpm);
+    movement_sound_set_heart_settings(s_view.settings.heart_analysis_rate, s_view.settings.heart_movement_min_bpm,
+                                      s_view.settings.heart_min_coverage_seconds);
     migrate_legacy_automatic();
     uint32_t saved;
     uint32_t last;
@@ -1196,14 +1361,13 @@ static TickType_t wait_until(TickType_t wait, int64_t deadline, int64_t now)
 static TickType_t input_wait(const movement_idle_t *idle, int64_t now)
 {
     TickType_t wait = pdMS_TO_TICKS(INPUT_POLL_MS);
-    if (idle->screen == MOVEMENT_SCREEN_OFF && !s_view.heart_capturing &&
-        !(s_heart_session.end_us && heart_capture_available())) {
+    if (idle->screen == MOVEMENT_SCREEN_OFF && !s_view.heart_capturing && !s_heart_session.end_us) {
         wait = portMAX_DELAY;
     }
     if (idle->home_deadline_us) {
         wait = wait_until(wait, idle->home_deadline_us, now);
     }
-    if (s_heart_session.end_us) {
+    if (s_heart_session.end_us > now) {
         wait = wait_until(wait, s_heart_session.end_us, now);
     }
     return wait;
@@ -1282,8 +1446,9 @@ void app_main(void)
             if (center && input.event == MOVEMENT_KEY_PRESS && !(idle.pressed & (UINT32_C(1) << BSP_BTN_OK))) {
                 center_press_page = s_view.page;
             }
-            action = movement_idle_key(&idle, input.button, input.event, input.received_at,
-                                       center && s_view.page != MOVEMENT_HOME);
+            bool allow_home_hold = center && s_view.page != MOVEMENT_HOME &&
+                                   s_view.page != MOVEMENT_HEART_WAVEFORM && s_view.page != MOVEMENT_HEART_EXIT;
+            action = movement_idle_key(&idle, input.button, input.event, input.received_at, allow_home_hold);
             // A screen such as phone sync may close automatically during a press.
             if (center && center_press_page != s_view.page && action != MOVEMENT_KEY_HOME_ACTION) {
                 action = MOVEMENT_KEY_NONE;
@@ -1308,11 +1473,15 @@ void app_main(void)
             idle.last_input_us = now;
         }
         dirty |= update_heart_session(now);
+        bool waveform_page = s_view.page == MOVEMENT_HEART_WAVEFORM;
+        if (waveform_page) {
+            dirty |= movement_sound_read_heart_waveform(&s_view.heart_waveform, &s_view.heart_waveform_revision);
+        }
         if (s_view.buttons_ready) {
             movement_idle_update(&idle, now);
         }
-        if (idle.screen == MOVEMENT_SCREEN_OFF && transfer_keeps_screen_on()) {
-            // Keep the hotspot connection details readable while it is open.
+        if (idle.screen == MOVEMENT_SCREEN_OFF && (transfer_keeps_screen_on() || waveform_page)) {
+            // Keep the live waveform and connection details visible while their pages are open.
             idle.screen = MOVEMENT_SCREEN_DIM;
         }
         if (idle.screen == MOVEMENT_SCREEN_OFF) {
@@ -1380,13 +1549,7 @@ void app_main(void)
             xQueueReset(s_input);
             idle = (movement_idle_t){.last_input_us = esp_timer_get_time()};
             dirty = true;
-        } else if (!dirty && s_view.clear == MOVEMENT_CLEAR_RUNNING &&
-            (s_view.page == MOVEMENT_CLEAR_RECORDS || s_view.page == MOVEMENT_HEART_CLEAR)) {
-            if (s_view.page == MOVEMENT_HEART_CLEAR) {
-                clear_heart_records();
-            } else {
-                clear_records();
-            }
+        } else if (!dirty && complete_pending_clear()) {
             // Ignore keys pressed during the Flash operation.
             atomic_store(&s_input_lost, false);
             xQueueReset(s_input);

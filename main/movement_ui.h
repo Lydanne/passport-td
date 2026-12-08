@@ -11,6 +11,7 @@ typedef enum {
     MOVEMENT_TIMES, MOVEMENT_MENU, MOVEMENT_SETTINGS, MOVEMENT_CLEAR_RECORDS,
     MOVEMENT_CLOCK, MOVEMENT_UNDO, MOVEMENT_BACKUP, MOVEMENT_HEART_GUIDE, MOVEMENT_HEART_CHECK,
     MOVEMENT_HEART_HISTORY, MOVEMENT_HEART_TREND, MOVEMENT_HEART_WAVEFORM, MOVEMENT_HEART_CLEAR, MOVEMENT_HEART_REVIEW,
+    MOVEMENT_HEART_EXIT, MOVEMENT_HEART_SETTINGS,
     MOVEMENT_RECORD_ACTIONS, MOVEMENT_RECORD_TIME, MOVEMENT_RECORD_DELETE,
 } movement_page_t;
 
@@ -26,12 +27,18 @@ typedef enum {
     MOVEMENT_HEART_MIC_ERROR, MOVEMENT_HEART_STOPPED, MOVEMENT_HEART_FINISHED,
     MOVEMENT_HEART_CLEARED, MOVEMENT_HEART_CLEAR_FAILED,
     MOVEMENT_HEART_MOVEMENT_SAVED, MOVEMENT_HEART_MOVEMENT_SAVE_FAILED,
+    MOVEMENT_HEART_LOW_SIGNAL, MOVEMENT_HEART_STORAGE_FULL,
 } movement_heart_view_t;
 
 typedef enum {
     MOVEMENT_HEART_START, MOVEMENT_HEART_STOP, MOVEMENT_HEART_SHOW_TREND,
-    MOVEMENT_HEART_SHOW_WAVEFORM, MOVEMENT_HEART_CLEAR_RECORDS, MOVEMENT_HEART_SAVE_MOVEMENT, MOVEMENT_HEART_ACTION_COUNT,
+    MOVEMENT_HEART_SHOW_WAVEFORM, MOVEMENT_HEART_SAVE_MOVEMENT,
+    MOVEMENT_HEART_SHOW_SETTINGS, MOVEMENT_HEART_ACTION_COUNT,
 } movement_heart_action_t;
+
+typedef enum {
+    MOVEMENT_HEART_EXIT_CANCEL, MOVEMENT_HEART_EXIT_ACCEPT, MOVEMENT_HEART_EXIT_CLEARING, MOVEMENT_HEART_EXIT_FAILED,
+} movement_heart_exit_view_t;
 
 typedef enum {
     MOVEMENT_CLEAR_CANCEL, MOVEMENT_CLEAR_ACCEPT, MOVEMENT_CLEAR_RUNNING,
@@ -78,9 +85,11 @@ typedef struct {
     movement_backup_view_t backup;
     movement_heart_view_t heart;
     movement_heart_action_t heart_selected;
+    movement_heart_exit_view_t heart_exit;
     movement_heart_diagnostics_t heart_diagnostics;
     movement_heart_waveform_t heart_waveform;
-    unsigned heart_saved_bpm, heart_seconds_left;
+    uint32_t heart_waveform_revision;
+    unsigned heart_seconds_left;
     movement_record_t heart_history[MOVEMENT_HEART_TREND_POINTS];
     unsigned heart_offset, heart_count, heart_total, heart_pending, heart_movement_saved;
     bool heart_capturing, heart_paused, heart_saving;

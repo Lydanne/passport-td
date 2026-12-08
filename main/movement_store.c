@@ -2,6 +2,7 @@
 #include "movement_heart.h"
 
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,9 @@
 #define SAVE_MOVEMENT_KEY "save_movement"
 #define LEGACY_SETTINGS_KEY "settings"
 #define SETTINGS_V3_KEY "settings_v3"
-#define SETTINGS_KEY "settings_v4"
+#define SETTINGS_V4_KEY "settings_v4"
+#define SETTINGS_V5_KEY "settings_v5"
+#define SETTINGS_KEY "settings_v6"
 #define HEART_KEY "heart_v1"
 
 enum { SETTINGS_VERSION_LEGACY = 1, SETTINGS_VERSION_WITH_GUARD = 2, SETTINGS_GUARD_DISABLED = 0x80 };
@@ -41,11 +44,15 @@ typedef struct {
 typedef struct {
     stored_settings_v3_t base;
     uint8_t heart_movement_min_bpm;
+    uint8_t heart_analysis_rate; // Reserved and zero in V4.
+    uint8_t heart_min_coverage_seconds;
     uint8_t reserved;
 } stored_settings_t;
 
+enum { SETTINGS_V5_SIZE = offsetof(stored_settings_t, heart_min_coverage_seconds) };
 _Static_assert(sizeof(stored_settings_v3_t) == 8, "V3 settings storage layout must be stable");
-_Static_assert(sizeof(stored_settings_t) == 10, "Settings storage layout must be stable");
+_Static_assert(SETTINGS_V5_SIZE == 10 && sizeof(stored_settings_t) == 12,
+               "V4, V5 and V6 settings storage layouts must be stable");
 
 typedef struct {
     uint32_t before;
@@ -106,7 +113,7 @@ static esp_err_t erase_optional(const char *key)
 
 static void motion_key(char key[10], char prefix, uint32_t group)
 {
-    // Packed U32 flags leave the original U8 BPM entries readable and
+    // Packed U32 record flags leave the original U8 BPM entries readable and
     // reserve enough Flash for a full journal even when every estimate is marked.
     snprintf(key, 10, "%c%08" PRIx32, prefix, group);
 }
@@ -134,18 +141,31 @@ static esp_err_t set_motion_flag(char prefix, uint32_t sequence, bool marked)
                                UINT32_C(1) << (index % MOTION_FLAGS_PER_KEY), marked);
 }
 
+static esp_err_t write_record_flags(uint32_t sequence, movement_record_t record)
+{
+    const struct { char prefix; bool marked; } flags[] = {
+        {'m', record.suspected_movement},
+        {'p', record.movement_saved},
+        {'h', record.detail_only},
+        {'q', record.heart_quality == MOVEMENT_HEART_QUALITY_MEASURED},
+        {'i', record.heart_quality == MOVEMENT_HEART_QUALITY_INFERRED},
+        {'e', record.heart_quality == MOVEMENT_HEART_QUALITY_ESTIMATED},
+    };
+    for (unsigned i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+        esp_err_t error = set_motion_flag(flags[i].prefix, sequence, flags[i].marked);
+        if (error != ESP_OK) {
+            return error;
+        }
+    }
+    return ESP_OK;
+}
+
 static esp_err_t erase_automatic(uint32_t sequence)
 {
     char key[10];
     automatic_key(key, sequence);
     esp_err_t error = erase_optional(key);
-    if (error == ESP_OK) {
-        error = set_motion_flag('m', sequence, false);
-    }
-    if (error == ESP_OK) {
-        error = set_motion_flag('p', sequence, false);
-    }
-    return error == ESP_OK ? set_motion_flag('h', sequence, false) : error;
+    return error == ESP_OK ? write_record_flags(sequence, (movement_record_t){0}) : error;
 }
 
 static esp_err_t restore_record(movement_log_t *log, movement_restore_t *restore,
@@ -218,7 +238,8 @@ static esp_err_t restore_automatic(movement_log_t *log)
                     error = ESP_ERR_INVALID_STATE;
                 }
                 if (error == ESP_OK) {
-                    if (bpm < MOVEMENT_HEART_MIN_BPM || bpm > MOVEMENT_HEART_MAX_BPM) {
+                    if (bpm != MOVEMENT_RECORD_NO_SIGNAL_DATA &&
+                        (bpm < MOVEMENT_HEART_MIN_BPM || bpm > MOVEMENT_HEART_MAX_BPM)) {
                         error = ESP_ERR_INVALID_STATE;
                     } else {
                         log->automatic_data[movement_slot(sequence)] = bpm;
@@ -255,7 +276,8 @@ static esp_err_t restore_motion_flags(movement_log_t *log)
             break;
         }
         char prefix = entry.key[0];
-        if ((prefix == 'm' || prefix == 'p' || prefix == 'h') && strlen(entry.key) == 9) {
+        if ((prefix == 'm' || prefix == 'p' || prefix == 'h' || prefix == 'q' || prefix == 'i' || prefix == 'e') &&
+            strlen(entry.key) == 9) {
             uint32_t group = (uint32_t)strtoul(entry.key + 1, NULL, 16);
             char key[10];
             motion_key(key, prefix, group);
@@ -281,8 +303,15 @@ static esp_err_t restore_motion_flags(movement_log_t *log)
                         movement_record_t record = movement_record_from_data(0, log->automatic_data[slot]);
                         if (record.automatic_bpm) {
                             record.detail_only |= prefix == 'h';
-                            record.suspected_movement |= prefix != 'h';
+                            record.suspected_movement |= prefix == 'm' || prefix == 'p';
                             record.movement_saved |= prefix == 'p';
+                            if (prefix == 'e') {
+                                record.heart_quality = MOVEMENT_HEART_QUALITY_ESTIMATED;
+                            } else if (prefix == 'i' && record.heart_quality != MOVEMENT_HEART_QUALITY_ESTIMATED) {
+                                record.heart_quality = MOVEMENT_HEART_QUALITY_INFERRED;
+                            } else if (prefix == 'q' && record.heart_quality == MOVEMENT_HEART_QUALITY_UNSPECIFIED) {
+                                record.heart_quality = MOVEMENT_HEART_QUALITY_MEASURED;
+                            }
                             log->automatic_data[slot] = movement_record_automatic_data(record);
                         }
                     }
@@ -522,7 +551,7 @@ static esp_err_t recover_delete_automatic(void)
 
 static esp_err_t rewrite_record(uint32_t sequence, movement_record_t record)
 {
-    esp_err_t error = record.automatic_bpm ? ESP_OK : erase_automatic(sequence);
+    esp_err_t error = movement_record_is_heart(record) ? ESP_OK : erase_automatic(sequence);
     return error == ESP_OK ? write_record(sequence, record) : error;
 }
 
@@ -788,6 +817,8 @@ static bool settings_valid(movement_settings_t settings)
            settings.volume <= 100 && settings.brightness >= MOVEMENT_BRIGHTNESS_MIN &&
            settings.brightness <= 100 && settings.hourly_reference <= MOVEMENT_REFERENCE_MAX &&
            settings.daily_reference <= MOVEMENT_REFERENCE_MAX &&
+           movement_heart_analysis_rate_valid(settings.heart_analysis_rate) &&
+           movement_heart_coverage_seconds_valid(settings.heart_min_coverage_seconds) &&
            (!settings.heart_movement_min_bpm ||
             (settings.heart_movement_min_bpm >= MOVEMENT_HEART_MIN_BPM &&
              settings.heart_movement_min_bpm <= MOVEMENT_HEART_MAX_BPM));
@@ -815,6 +846,8 @@ static esp_err_t read_legacy_settings(movement_settings_t *settings)
         .volume = (uint8_t)(value >> 8),
         .brightness = (uint8_t)value,
         .record_guard_disabled = guard_disabled,
+        .heart_analysis_rate = MOVEMENT_HEART_ANALYSIS_RATE_DEFAULT,
+        .heart_min_coverage_seconds = MOVEMENT_HEART_COVERAGE_SECONDS_DEFAULT,
     };
     return ESP_OK;
 }
@@ -824,16 +857,30 @@ esp_err_t movement_store_get_settings(movement_settings_t *settings)
     *settings = (movement_settings_t)MOVEMENT_SETTINGS_DEFAULT;
     movement_settings_t decoded;
     stored_settings_t stored = {0};
+    bool has_min_coverage = true;
+    bool has_analysis_rate = true;
     size_t expected_size = sizeof(stored);
     size_t size = expected_size;
     esp_err_t error = nvs_get_blob(s_store, SETTINGS_KEY, &stored, &size);
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        has_min_coverage = false;
+        expected_size = SETTINGS_V5_SIZE;
+        size = expected_size;
+        error = nvs_get_blob(s_store, SETTINGS_V5_KEY, &stored, &size);
+    }
+    if (error == ESP_ERR_NVS_NOT_FOUND) {
+        has_analysis_rate = false;
+        size = expected_size;
+        error = nvs_get_blob(s_store, SETTINGS_V4_KEY, &stored, &size);
+    }
     if (error == ESP_ERR_NVS_NOT_FOUND) {
         expected_size = sizeof(stored.base);
         size = expected_size;
         error = nvs_get_blob(s_store, SETTINGS_V3_KEY, &stored.base, &size);
     }
     if (error == ESP_OK) {
-        if (size != expected_size || stored.reserved || (stored.base.flags & ~SETTINGS_GUARD_DISABLED)) {
+        if (size != expected_size || stored.reserved || (!has_analysis_rate && stored.heart_analysis_rate) ||
+            (stored.base.flags & ~SETTINGS_GUARD_DISABLED)) {
             return ESP_ERR_INVALID_STATE;
         }
         decoded = (movement_settings_t){
@@ -844,6 +891,9 @@ esp_err_t movement_store_get_settings(movement_settings_t *settings)
             .hourly_reference = stored.base.hourly_reference,
             .daily_reference = stored.base.daily_reference,
             .heart_movement_min_bpm = stored.heart_movement_min_bpm,
+            .heart_analysis_rate = has_analysis_rate ? stored.heart_analysis_rate : MOVEMENT_HEART_ANALYSIS_RATE_DEFAULT,
+            .heart_min_coverage_seconds = has_min_coverage ? stored.heart_min_coverage_seconds
+                                                          : MOVEMENT_HEART_COVERAGE_SECONDS_DEFAULT,
         };
     } else if (error == ESP_ERR_NVS_NOT_FOUND) {
         error = read_legacy_settings(&decoded);
@@ -863,6 +913,12 @@ esp_err_t movement_store_get_settings(movement_settings_t *settings)
 
 esp_err_t movement_store_set_settings(movement_settings_t settings)
 {
+    if (!settings.heart_analysis_rate) {
+        settings.heart_analysis_rate = MOVEMENT_HEART_ANALYSIS_RATE_DEFAULT;
+    }
+    if (!settings.heart_min_coverage_seconds) {
+        settings.heart_min_coverage_seconds = MOVEMENT_HEART_COVERAGE_SECONDS_DEFAULT;
+    }
     if (!settings_valid(settings)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -876,6 +932,8 @@ esp_err_t movement_store_set_settings(movement_settings_t settings)
             .flags = settings.record_guard_disabled ? SETTINGS_GUARD_DISABLED : 0,
         },
         .heart_movement_min_bpm = settings.heart_movement_min_bpm,
+        .heart_analysis_rate = settings.heart_analysis_rate,
+        .heart_min_coverage_seconds = settings.heart_min_coverage_seconds,
     };
     esp_err_t error = nvs_set_blob(s_store, SETTINGS_KEY, &stored, sizeof(stored));
     return error == ESP_OK ? nvs_commit(s_store) : error;
@@ -920,18 +978,13 @@ esp_err_t movement_store_remove_legacy_automatic(void)
 
 static esp_err_t write_record(uint32_t sequence, movement_record_t record)
 {
-    if (record.automatic_bpm) {
+    if (movement_record_is_heart(record)) {
         char marker[10];
         automatic_key(marker, sequence);
-        esp_err_t error = set_motion_flag('m', sequence, record.suspected_movement);
+        esp_err_t error = write_record_flags(sequence, record);
         if (error == ESP_OK) {
-            error = set_motion_flag('p', sequence, record.movement_saved);
-        }
-        if (error == ESP_OK) {
-            error = set_motion_flag('h', sequence, record.detail_only);
-        }
-        if (error == ESP_OK) {
-            error = nvs_set_u8(s_store, marker, record.automatic_bpm);
+            uint8_t stored_bpm = record.automatic_bpm ? record.automatic_bpm : MOVEMENT_RECORD_NO_SIGNAL_DATA;
+            error = nvs_set_u8(s_store, marker, stored_bpm);
         }
         if (error == ESP_OK) {
             error = nvs_commit(s_store);
@@ -949,10 +1002,19 @@ esp_err_t movement_store_append(movement_log_t *log, uint32_t stamp)
     return movement_store_append_record(log, (movement_record_t){.stamp = stamp});
 }
 
+bool movement_store_heart_has_room(const movement_log_t *log)
+{
+    return log->count < MOVEMENT_CAPACITY ||
+           !movement_record_visible_in_details(movement_log_newest(log, log->count - 1));
+}
+
 esp_err_t movement_store_append_record(movement_log_t *log, movement_record_t record)
 {
     if (log->last_sequence == UINT32_MAX || !movement_record_valid(record)) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (movement_record_is_heart(record) && !movement_store_heart_has_room(log)) {
+        return ESP_ERR_INVALID_SIZE;
     }
     uint32_t sequence = log->last_sequence + 1;
     bool replaces_auto = log->count == MOVEMENT_CAPACITY && log->automatic_data[movement_slot(sequence)];
@@ -1153,8 +1215,8 @@ esp_err_t movement_store_clear_heart(movement_log_t *log, uint32_t *tracked_sequ
     bool affected = false;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        kept += !movement_record_pending(record);
-        affected |= record.automatic_bpm && !record.detail_only;
+        kept += movement_record_visible_in_details(record);
+        affected |= movement_record_is_heart(record) && !record.detail_only;
     }
     if (!affected) {
         return movement_store_remove_legacy_automatic();
@@ -1172,7 +1234,7 @@ esp_err_t movement_store_clear_heart(movement_log_t *log, uint32_t *tracked_sequ
     unsigned copied = 0;
     for (unsigned i = log->count; i > 0; --i) {
         movement_record_t record = movement_log_newest(log, i - 1);
-        if (!movement_record_pending(record)) {
+        if (movement_record_visible_in_details(record)) {
             if (tracked_sequence && *tracked_sequence == log->last_sequence - i + 1) {
                 tracked = pending->first + copied;
             }

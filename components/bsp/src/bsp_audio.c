@@ -479,7 +479,7 @@ esp_err_t bsp_audio_set_format(uint32_t hz, uint8_t bits, uint8_t ch) {
 
     // ⚠ open 之后【不要】手动覆写 ES8311 的时钟分频寄存器(REG01~06):
     //   驱动已按采样率与 MCLK 精确算好,覆写会导致 ADC/DAC 时序错乱、录音回放全是杂音。
-    //   这里只设麦克风模拟 PGA 增益。
+    // 模拟 PGA 已由驱动设到 30 dB，这里设置的是 ADC 增益。
     r = esp_codec_dev_set_in_gain(s_dev, 30.0f);
     if (r == ESP_CODEC_DEV_OK) r = esp_codec_dev_set_out_vol(s_dev, s_volume);
     if (r != ESP_CODEC_DEV_OK || s_io_error != ESP_CODEC_DEV_OK) {
@@ -498,6 +498,14 @@ fail:
     (void)es8311_force_sleep();
     (void)audio_disable_i2s_channels();
     return e == ESP_OK ? ESP_FAIL : e;
+}
+
+esp_err_t bsp_audio_set_input_gain(unsigned db) {
+    if (db > 42 || db % 6 != 0) return ESP_ERR_INVALID_ARG;
+    if (!s_dev || !s_opened || s_sleeping) return ESP_ERR_INVALID_STATE;
+    s_io_error = ESP_CODEC_DEV_OK;
+    int r = esp_codec_dev_set_in_gain(s_dev, (float)db);
+    return r == ESP_CODEC_DEV_OK && s_io_error == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t bsp_audio_sleep(void) {

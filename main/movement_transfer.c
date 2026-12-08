@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "esp_wifi_default.h"
@@ -25,7 +26,7 @@
 #define CLOCK_SESSION_US (60 * SECOND_US)
 #define RESPONSE_GRACE_US (2 * SECOND_US)
 
-enum { RECORDS_PER_PAGE = 16 };
+enum { RECORDS_PER_PAGE = 16, PREVIEW_ID_DIGITS = 16 };
 
 extern const char transfer_page[] __asm__("_binary_movement_transfer_html_start");
 
@@ -42,6 +43,7 @@ static const char busy_data[] = "设备正在处理，请稍后重试"; // glyph
 static const char pending_import[] = "请先确认或取消当前导入"; // glyph-check: ignore
 static const char invalid_action[] = "操作参数无效，请刷新记录后重试"; // glyph-check: ignore
 static const char stale_records[] = "记录已更新，请刷新列表后重试"; // glyph-check: ignore
+static const char stale_preview[] = "备份导入已变更，请刷新网页后查看"; // glyph-check: ignore
 static const char no_pending_import[] = "当前没有待确认的导入"; // glyph-check: ignore
 static const char invalid_clock[] = "手机时间无效，请检查日期和时间"; // glyph-check: ignore
 static const char clock_received[] = "已发送手机时间，请查看设备屏幕"; // glyph-check: ignore
@@ -59,6 +61,8 @@ static atomic_int s_data_status;
 static atomic_uint s_data_count;
 static movement_data_request_t s_data_request;
 static uint32_t s_data_revision;
+// Owned by the HTTP task. Keep advancing across hotspot sessions in the same boot.
+static uint64_t s_preview_generation;
 // The HTTP task publishes this once per session using s_clock_pending.
 static movement_clock_sample_t s_phone_clock;
 
@@ -144,6 +148,12 @@ static esp_err_t queue_data_request(httpd_req_t *request, movement_data_request_
     s_data_request = command;
     atomic_store(&s_data_status, MOVEMENT_DATA_WORKING);
     httpd_resp_set_status(request, "202 Accepted");
+    if (command.action == MOVEMENT_DATA_PREVIEW_IMPORT) {
+        char body[sizeof("{\"preview\":\"\"}") + PREVIEW_ID_DIGITS];
+        snprintf(body, sizeof(body), "{\"preview\":\"%016" PRIx64 "\"}", s_preview_generation);
+        httpd_resp_set_type(request, "application/json");
+        return httpd_resp_sendstr(request, body);
+    }
     return httpd_resp_send(request, NULL, 0);
 }
 
@@ -191,10 +201,15 @@ static esp_err_t serve_session(httpd_req_t *request)
         [MOVEMENT_DATA_FAILED] = "failed",
     };
     int status = atomic_load(&s_data_status);
-    char body[96];
-    snprintf(body, sizeof(body), "{\"backup\":%s,\"clock\":%s,\"status\":\"%s\",\"count\":%u}",
+    char preview[PREVIEW_ID_DIGITS + 1] = {0};
+    if (status == MOVEMENT_DATA_PREVIEW || status == MOVEMENT_DATA_IMPORTED || status == MOVEMENT_DATA_NO_CHANGES ||
+        status == MOVEMENT_DATA_FULL || status == MOVEMENT_DATA_CANCELLED) {
+        snprintf(preview, sizeof(preview), "%016" PRIx64, s_preview_generation);
+    }
+    char body[128];
+    snprintf(body, sizeof(body), "{\"backup\":%s,\"clock\":%s,\"status\":\"%s\",\"count\":%u,\"preview\":\"%s\"}",
              s_log ? "true" : "false", atomic_load(&s_needs_clock) ? "true" : "false",
-             status_names[status], atomic_load(&s_data_count));
+             status_names[status], atomic_load(&s_data_count), preview);
     httpd_resp_set_type(request, "application/json");
     return httpd_resp_sendstr(request, body);
 }
@@ -252,6 +267,11 @@ static esp_err_t import_backup(httpd_req_t *request)
         return reply_error(request, "409 Conflict", closed_transfer);
     }
 
+    if (!s_preview_generation) {
+        // Uploads arrive after Wi-Fi has started, when its RF feeds entropy to the RNG.
+        esp_fill_random(&s_preview_generation, sizeof(s_preview_generation));
+    }
+    ++s_preview_generation;
     return queue_data_request(request, (movement_data_request_t){.action = MOVEMENT_DATA_PREVIEW_IMPORT,
                                                                   .upload = upload});
 }
@@ -263,6 +283,13 @@ static esp_err_t decide_import(httpd_req_t *request)
     }
     if (atomic_load(&s_data_status) != MOVEMENT_DATA_PREVIEW) {
         return reply_error(request, "409 Conflict", no_pending_import);
+    }
+    char query[sizeof("preview=") + PREVIEW_ID_DIGITS];
+    char requested[PREVIEW_ID_DIGITS + 1], current[PREVIEW_ID_DIGITS + 1];
+    snprintf(current, sizeof(current), "%016" PRIx64, s_preview_generation);
+    if (httpd_req_get_url_query_str(request, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "preview", requested, sizeof(requested)) != ESP_OK || strcmp(requested, current)) {
+        return reply_error(request, "409 Conflict", stale_preview);
     }
     char choice;
     if (request->content_len != 1 || !receive_body(request, &choice, 1) || (choice != '0' && choice != '1')) {
@@ -306,7 +333,7 @@ static esp_err_t list_records(httpd_req_t *request)
     unsigned total = 0, written = 0;
     for (unsigned i = 0; i < s_log->count; ++i) {
         movement_record_t record = movement_log_newest(s_log, i);
-        if (!movement_record_pending(record) && total++ >= offset && written < RECORDS_PER_PAGE) {
+        if (movement_record_visible_in_details(record) && total++ >= offset && written < RECORDS_PER_PAGE) {
             used += snprintf(body + used, sizeof(body) - used, "%s[%" PRIu32 ",%" PRIu32 ",%u,%u]",
                              written ? "," : "", s_log->last_sequence - i, record.stamp,
                              (unsigned)record.automatic_bpm, (unsigned)record.movement_saved);
@@ -332,7 +359,7 @@ static esp_err_t change_record(httpd_req_t *request)
         return reply_error(request, "400 Bad Request", invalid_action);
     }
     if (revision != s_data_revision || !movement_log_contains(s_log, command.sequence) ||
-        movement_record_pending(movement_log_newest(s_log, s_log->last_sequence - command.sequence))) {
+        !movement_record_visible_in_details(movement_log_newest(s_log, s_log->last_sequence - command.sequence))) {
         return reply_error(request, "409 Conflict", stale_records);
     }
     if (!strcmp(action, "edit") && query_number(query, "stamp", &command.stamp) && movement_stamp_valid(command.stamp)) {

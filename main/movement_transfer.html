@@ -104,9 +104,11 @@
     const editor = element('editor');
     const time = element('local-time');
     const postHeaders = { 'X-Passport-Transfer': '1' };
+    const stalePreviewMessage = '备份导入已变更，请刷新网页后查看';
     const baseDate = Date.UTC(2020, 0, 1);
     let busy = false;
     let status = 'idle';
+    let importPreview = '';
     let offset = 0;
     let pageSize = 16;
     let total = 0;
@@ -158,12 +160,14 @@
       }
     }
 
-    function showStatus(session, result) {
+    function showStatus(session, result, expectedPreview) {
       status = session.status;
-      decision.hidden = status !== 'preview';
+      const previewChanged = expectedPreview && session.preview && session.preview !== expectedPreview;
+      importPreview = status === 'preview' && session.preview === expectedPreview ? expectedPreview : '';
+      decision.hidden = !importPreview;
       const messages = {
         idle: '',
-        preview: `可新增 ${session.count} 条记录，请确认导入`,
+        preview: importPreview ? `可新增 ${session.count} 条记录，请确认导入` : stalePreviewMessage,
         imported: `已导入 ${session.count} 条记录`,
         no_changes: '没有需要新增的记录',
         full: '设备记录空间不足',
@@ -172,7 +176,7 @@
         deleted: '已删除这条记录',
         failed: '操作失败，请查看设备状态后重试',
       };
-      result.textContent = messages[status] || '';
+      result.textContent = previewChanged ? stalePreviewMessage : messages[status] || '';
     }
 
     function timeText(stamp) {
@@ -245,16 +249,25 @@
         result.textContent = '正在处理…';
         const headers = { ...postHeaders };
         if (contentType) headers['Content-Type'] = contentType;
+        let expectedPreview = importPreview;
         try {
-          await request(path, { method: 'POST', body, headers });
+          const response = await request(path, { method: 'POST', body, headers });
+          if (path === '/restore') {
+            const upload = await response.json();
+            expectedPreview = upload.preview;
+          }
         } catch (error) {
-          showStatus(await sessionStatus(), result);
+          showStatus(await sessionStatus(), result, expectedPreview);
           throw error;
         }
         const session = await sessionStatus();
-        showStatus(session, result);
+        showStatus(session, result, expectedPreview);
         if (['imported', 'updated', 'deleted'].includes(session.status)) await loadRecords();
       });
+    }
+
+    function decideImport(choice) {
+      if (importPreview) return runOperation(`/restore-decision?preview=${importPreview}`, choice, importResult);
     }
 
     download.onclick = event => { if (busy) event.preventDefault(); };
@@ -265,8 +278,8 @@
       }
       return runOperation('/restore', file.files[0], importResult, 'application/octet-stream');
     };
-    element('confirm-import').onclick = () => runOperation('/restore-decision', '1', importResult);
-    element('cancel-import').onclick = () => runOperation('/restore-decision', '0', importResult);
+    element('confirm-import').onclick = () => decideImport('1');
+    element('cancel-import').onclick = () => decideImport('0');
     element('cancel-edit').onclick = () => { editor.hidden = true; selection = undefined; };
     editor.onsubmit = event => {
       event.preventDefault();
@@ -318,7 +331,7 @@
         }
         element('title').textContent = document.title = '数据管理';
         manage.hidden = false;
-        if (session.status === 'preview') showStatus(session, importResult);
+        if (session.status === 'preview') showStatus(session, importResult, session.preview);
         await changePage(0);
       } catch (error) {
         clock.hidden = false;

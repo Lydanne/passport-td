@@ -294,6 +294,49 @@ static void test_heart_candidates_and_paging(void)
     }
 }
 
+static void test_missing_minute_only_appears_in_heart_records(void)
+{
+    movement_log_t log = {0};
+    const movement_record_t missing = {.stamp = MOVEMENT_DAY, .heart_quality = MOVEMENT_HEART_QUALITY_MISSING};
+    assert(movement_log_append(&log, 60));
+    assert(movement_log_append_record(&log, (movement_record_t){.stamp = 120, .automatic_bpm = 145}));
+    assert(movement_log_append_record(&log, missing));
+
+    unsigned total;
+    movement_record_t entries[MOVEMENT_HISTORY_ROWS];
+    assert(movement_heart_history(&log, false, 0, entries, 2, &total) == 2 && total == 2);
+    assert(entries[0].stamp == MOVEMENT_DAY && entries[0].heart_quality == MOVEMENT_HEART_QUALITY_MISSING);
+    assert(entries[1].automatic_bpm == 145);
+    assert(!movement_heart_history(&log, true, 0, entries, 2, &total) && !total);
+    assert(!movement_history(&log, 1, 0, entries, NULL) && !movement_day_stats(&log, 1).record_count);
+    assert(movement_history(&log, 0, 0, entries, NULL) == 2);
+    int oldest, newest;
+    assert(movement_date_bounds(&log, &oldest, &newest) && oldest == 0 && newest == 0);
+    assert(!movement_log_record_wait(&log, MOVEMENT_DAY) && !movement_home_stats(&log, MOVEMENT_DAY).today);
+
+    uint32_t sequence;
+    assert(movement_log_latest_entry(&log, &entries[0], &sequence));
+    assert(sequence == 2 && entries[0].automatic_bpm == 145);
+}
+
+static void test_latest_entry_skips_pending_movement_until_saved(void)
+{
+    movement_log_t log = {0};
+    assert(movement_log_append(&log, 60));
+    movement_record_t candidate = {.stamp = 120, .automatic_bpm = 145, .suspected_movement = true};
+    assert(movement_log_append_record(&log, candidate));
+
+    movement_record_t latest;
+    uint32_t sequence;
+    assert(movement_log_latest_entry(&log, &latest, &sequence));
+    assert(sequence == 1 && latest.stamp == 60 && !latest.automatic_bpm);
+
+    candidate.movement_saved = true;
+    log.automatic_data[movement_slot(log.last_sequence)] = movement_record_automatic_data(candidate);
+    assert(movement_log_latest_entry(&log, &latest, &sequence));
+    assert(sequence == 2 && latest.stamp == 120 && latest.movement_saved);
+}
+
 int main(void)
 {
     test_calendar();
@@ -304,6 +347,8 @@ int main(void)
     test_bad_restore();
     test_record_sources();
     test_heart_candidates_and_paging();
+    test_missing_minute_only_appears_in_heart_records();
+    test_latest_entry_skips_pending_movement_until_saved();
     puts("Movement log tests: PASS");
     return 0;
 }

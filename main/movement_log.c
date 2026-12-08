@@ -136,11 +136,20 @@ bool movement_log_append(movement_log_t *log, uint32_t stamp)
 
 bool movement_record_valid(movement_record_t record)
 {
-    return movement_stamp_valid(record.stamp) && (!record.movement_saved || record.suspected_movement) &&
-           (!record.detail_only || (record.automatic_bpm && !movement_record_pending(record))) &&
-           (record.automatic_bpm ? (record.automatic_bpm >= MOVEMENT_HEART_MIN_BPM &&
-                                    record.automatic_bpm <= MOVEMENT_HEART_MAX_BPM)
-                                 : !record.suspected_movement);
+    if (!movement_stamp_valid(record.stamp) || (record.movement_saved && !record.suspected_movement)) {
+        return false;
+    }
+    if (!record.automatic_bpm) {
+        return !record.suspected_movement && !record.detail_only &&
+               (record.heart_quality == MOVEMENT_HEART_QUALITY_UNSPECIFIED ||
+                record.heart_quality == MOVEMENT_HEART_QUALITY_MISSING);
+    }
+    return record.automatic_bpm >= MOVEMENT_HEART_MIN_BPM && record.automatic_bpm <= MOVEMENT_HEART_MAX_BPM &&
+           (!record.detail_only || !movement_record_pending(record)) &&
+           (record.heart_quality == MOVEMENT_HEART_QUALITY_UNSPECIFIED ||
+            record.heart_quality == MOVEMENT_HEART_QUALITY_MEASURED ||
+            record.heart_quality == MOVEMENT_HEART_QUALITY_INFERRED ||
+            record.heart_quality == MOVEMENT_HEART_QUALITY_ESTIMATED);
 }
 
 enum {
@@ -150,17 +159,28 @@ enum {
     SAVED_HIGH_START = MOVEMENT_HEART_MAX_BPM + 1,
     SAVED_HIGH_END = SAVED_HIGH_START + CANDIDATE_BPM_COUNT - SAVED_LOW_COUNT - 1,
 };
-_Static_assert(SAVED_LOW_COUNT > 0 && SAVED_HIGH_END <= UINT8_MAX, "Record encodings must fit a byte");
+_Static_assert(SAVED_LOW_COUNT > 0 && (unsigned)SAVED_HIGH_END < MOVEMENT_RECORD_NO_SIGNAL_DATA,
+               "The missing-minute marker must not overlap BPM encodings");
 
 uint16_t movement_record_automatic_data(movement_record_t record)
 {
     uint16_t flags = record.detail_only ? MOVEMENT_RECORD_DETAIL_ONLY : 0;
+    if (record.heart_quality == MOVEMENT_HEART_QUALITY_MISSING) {
+        return MOVEMENT_RECORD_NO_SIGNAL_DATA;
+    }
+    if (record.heart_quality == MOVEMENT_HEART_QUALITY_MEASURED) {
+        flags |= MOVEMENT_RECORD_HEART_MEASURED;
+    } else if (record.heart_quality == MOVEMENT_HEART_QUALITY_INFERRED) {
+        flags |= MOVEMENT_RECORD_HEART_INFERRED;
+    } else if (record.heart_quality == MOVEMENT_HEART_QUALITY_ESTIMATED) {
+        flags |= MOVEMENT_RECORD_HEART_ESTIMATED;
+    }
     if (!record.suspected_movement) {
         return flags | record.automatic_bpm;
     }
     unsigned offset = record.automatic_bpm - MOVEMENT_HEART_MIN_BPM;
     if (!record.movement_saved) {
-        return 1 + offset;
+        return flags | (1 + offset);
     }
     // Use the space on either side of raw BPM values for confirmed candidates.
     unsigned saved = offset < SAVED_LOW_COUNT ? SAVED_LOW_START + offset : SAVED_HIGH_START + offset - SAVED_LOW_COUNT;
@@ -172,9 +192,23 @@ movement_record_t movement_record_from_data(uint32_t stamp, uint16_t data)
     uint8_t automatic_data = (uint8_t)data;
     movement_record_t record = {.stamp = stamp, .automatic_bpm = automatic_data,
                                 .detail_only = (data & MOVEMENT_RECORD_DETAIL_ONLY) != 0};
-    if (data & ~(MOVEMENT_RECORD_DETAIL_ONLY | UINT8_MAX)) {
+    const unsigned quality_mask = MOVEMENT_RECORD_HEART_MEASURED | MOVEMENT_RECORD_HEART_INFERRED;
+    unsigned quality = data & quality_mask;
+    if (data & ~(MOVEMENT_RECORD_DETAIL_ONLY | quality_mask | UINT8_MAX)) {
         record.automatic_bpm = UINT8_MAX;
         return record;
+    }
+    if (automatic_data == MOVEMENT_RECORD_NO_SIGNAL_DATA && !quality) {
+        record.automatic_bpm = 0;
+        record.heart_quality = MOVEMENT_HEART_QUALITY_MISSING;
+        return record;
+    }
+    if (quality == MOVEMENT_RECORD_HEART_MEASURED) {
+        record.heart_quality = MOVEMENT_HEART_QUALITY_MEASURED;
+    } else if (quality == MOVEMENT_RECORD_HEART_INFERRED) {
+        record.heart_quality = MOVEMENT_HEART_QUALITY_INFERRED;
+    } else if (quality == MOVEMENT_RECORD_HEART_ESTIMATED) {
+        record.heart_quality = MOVEMENT_HEART_QUALITY_ESTIMATED;
     }
     if (!automatic_data || (automatic_data >= MOVEMENT_HEART_MIN_BPM && automatic_data <= MOVEMENT_HEART_MAX_BPM) ||
         automatic_data > SAVED_HIGH_END) {
@@ -239,6 +273,21 @@ bool movement_log_contains(const movement_log_t *log, uint32_t sequence)
     return sequence && sequence <= log->last_sequence && log->last_sequence - sequence < log->count;
 }
 
+bool movement_log_latest_entry(const movement_log_t *log, movement_record_t *record, uint32_t *sequence)
+{
+    for (unsigned i = 0; i < log->count; ++i) {
+        movement_record_t entry = movement_log_newest(log, i);
+        if (movement_record_visible_in_details(entry)) {
+            *record = entry;
+            if (sequence) {
+                *sequence = log->last_sequence - i;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 unsigned movement_record_wait_elapsed(int64_t elapsed_us)
 {
     if (elapsed_us <= 0) {
@@ -253,7 +302,7 @@ unsigned movement_log_record_wait(const movement_log_t *log, uint32_t now)
     unsigned wait = 0;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (record.automatic_bpm) {
+        if (movement_record_is_heart(record)) {
             continue;
         }
         uint32_t stamp = record.stamp;
@@ -273,7 +322,7 @@ movement_home_stats_t movement_home_stats(const movement_log_t *log, uint32_t no
     int today = now / MOVEMENT_DAY;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (record.automatic_bpm) {
+        if (movement_record_is_heart(record)) {
             continue;
         }
         uint32_t stamp = record.stamp;
@@ -291,7 +340,7 @@ movement_week_stats_t movement_week_stats(const movement_log_t *log, int end_day
     int start_day = end_day - MOVEMENT_WEEK_DAYS + 1;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (record.automatic_bpm) {
+        if (movement_record_is_heart(record)) {
             continue;
         }
         int day = record.stamp / MOVEMENT_DAY;
@@ -311,7 +360,7 @@ movement_day_stats_t movement_day_stats(const movement_log_t *log, int day)
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
         uint32_t stamp = record.stamp;
-        if ((int)(stamp / MOVEMENT_DAY) != day || movement_record_pending(record)) {
+        if ((int)(stamp / MOVEMENT_DAY) != day || !movement_record_visible_in_details(record)) {
             continue;
         }
         ++result.record_count;
@@ -343,7 +392,7 @@ movement_hour_reference_t movement_today_hour_reference(const movement_log_t *lo
     uint8_t days[MOVEMENT_HOURS_PER_DAY] = {0};
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (record.automatic_bpm) {
+        if (movement_record_is_heart(record)) {
             continue;
         }
         uint32_t stamp = record.stamp;
@@ -382,7 +431,7 @@ bool movement_adjacent_day(const movement_log_t *log, int day, int direction, in
     bool found = false;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (movement_record_pending(record)) {
+        if (!movement_record_visible_in_details(record)) {
             continue;
         }
         int candidate = record.stamp / MOVEMENT_DAY;
@@ -400,7 +449,7 @@ bool movement_date_bounds(const movement_log_t *log, int *oldest, int *newest)
     bool found = false;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (movement_record_pending(record)) {
+        if (!movement_record_visible_in_details(record)) {
             continue;
         }
         int day = record.stamp / MOVEMENT_DAY;
@@ -422,7 +471,7 @@ unsigned movement_history(const movement_log_t *log, int day, unsigned offset,
     // Reverse insertion order keeps an accidentally mis-set clock from hiding new entries.
     for (unsigned i = 0; i < log->count && count < MOVEMENT_HISTORY_ROWS; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if ((int)(record.stamp / MOVEMENT_DAY) == day && !movement_record_pending(record)) {
+        if ((int)(record.stamp / MOVEMENT_DAY) == day && movement_record_visible_in_details(record)) {
             if (offset) {
                 --offset;
             } else {
@@ -444,7 +493,7 @@ unsigned movement_heart_history(const movement_log_t *log, bool pending_only,
     *total = 0;
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        if (record.automatic_bpm && !record.detail_only && (!pending_only || movement_record_pending(record)) &&
+        if (movement_record_is_heart(record) && !record.detail_only && (!pending_only || movement_record_pending(record)) &&
             (*total)++ >= offset && count < limit) {
             entries[count++] = record;
         }
