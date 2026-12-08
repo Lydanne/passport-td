@@ -82,6 +82,10 @@ run_static_checks() {
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_movement_heart.c main/movement_heart.c -lm -o "${test_dir}/test_movement_heart"
     "${test_dir}/test_movement_heart"
+    "${CC:-cc}" -O2 -std=c11 -Wall -Wextra -Werror \
+        -Itests/movement_sound_stubs -Icomponents/bsp/include -Itests/demo_stubs -Imain \
+        tests/test_movement_sound.c main/movement_heart.c -lm -o "${test_dir}/test_movement_sound"
+    "${test_dir}/test_movement_sound"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_movement_clock.c main/movement_clock.c main/movement_log.c \
         -o "${test_dir}/test_movement_clock"

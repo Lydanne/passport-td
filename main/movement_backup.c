@@ -4,9 +4,14 @@
 #include <string.h>
 
 static const uint8_t magic[] = {'P', 'A', 'S', 'S', 'T', 'D'};
-enum { TIMESTAMP_VERSION = 1, AUTOMATIC_VERSION = 2, MOTION_VERSION = 3, REVIEWED_VERSION = 4, DETAIL_ONLY_VERSION = 5 };
+enum {
+    TIMESTAMP_VERSION = 1, AUTOMATIC_VERSION = 2, MOTION_VERSION = 3, REVIEWED_VERSION = 4,
+    DETAIL_ONLY_VERSION = 5, HEART_STATUS_VERSION = 6, HEART_ESTIMATED_VERSION = 7,
+};
 #define AUTOMATIC_FIELD UINT32_C(0xffffff00)
 #define DETAIL_ONLY_FIELD UINT32_C(0xfffffe00)
+#define HEART_STATUS_FIELD UINT32_C(0xfffff000)
+#define HEART_STATUS_FIELD_MASK UINT32_C(0xfffff800)
 
 static uint32_t read_u32(const uint8_t *in)
 {
@@ -37,7 +42,7 @@ size_t movement_backup_size(const movement_log_t *log)
 {
     size_t size = MOVEMENT_BACKUP_HEADER_SIZE + 4 * log->count;
     for (unsigned i = 0; i < log->count; ++i) {
-        if (movement_log_newest(log, i).automatic_bpm) {
+        if (movement_record_is_heart(movement_log_newest(log, i))) {
             size += 4;
         }
     }
@@ -57,10 +62,20 @@ bool movement_backup_write(const movement_log_t *log, uint8_t *data, size_t size
     write_u32(data + 8, log->count);
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, log->count - 1 - i);
-        if (record.automatic_bpm) {
+        if (movement_record_is_heart(record)) {
             uint32_t tag = record.detail_only ? DETAIL_ONLY_FIELD : AUTOMATIC_FIELD;
-            write_u32(write, tag | (uint8_t)movement_record_automatic_data(record));
-            if (record.detail_only) {
+            uint16_t automatic = movement_record_automatic_data(record);
+            if (record.heart_quality != MOVEMENT_HEART_QUALITY_UNSPECIFIED) {
+                write_u32(write, HEART_STATUS_FIELD | automatic);
+                uint8_t version = record.heart_quality == MOVEMENT_HEART_QUALITY_ESTIMATED
+                    ? HEART_ESTIMATED_VERSION : HEART_STATUS_VERSION;
+                if (data[6] < version) {
+                    data[6] = version;
+                }
+            } else {
+                write_u32(write, tag | (uint8_t)automatic);
+            }
+            if (record.detail_only && data[6] < DETAIL_ONLY_VERSION) {
                 data[6] = DETAIL_ONLY_VERSION;
             } else if (record.movement_saved && data[6] < REVIEWED_VERSION) {
                 data[6] = REVIEWED_VERSION;
@@ -81,7 +96,7 @@ bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, ui
 {
     if (size < MOVEMENT_BACKUP_HEADER_SIZE || size > MOVEMENT_BACKUP_MAX_SIZE ||
         memcmp(data, magic, sizeof(magic)) || data[7] ||
-        data[6] < TIMESTAMP_VERSION || data[6] > DETAIL_ONLY_VERSION) {
+        data[6] < TIMESTAMP_VERSION || data[6] > HEART_ESTIMATED_VERSION) {
         return false;
     }
     const uint8_t version = data[6];
@@ -108,8 +123,9 @@ bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, ui
         offset += 4;
         uint32_t tag = stamp & AUTOMATIC_FIELD;
         bool detail_only = version >= DETAIL_ONLY_VERSION && tag == DETAIL_ONLY_FIELD;
-        if (tagged && (tag == AUTOMATIC_FIELD || detail_only)) {
-            automatic = (uint8_t)stamp;
+        bool heart_status = version >= HEART_STATUS_VERSION && (stamp & HEART_STATUS_FIELD_MASK) == HEART_STATUS_FIELD;
+        if (tagged && (tag == AUTOMATIC_FIELD || detail_only || heart_status)) {
+            automatic = heart_status ? (uint16_t)(stamp & ~HEART_STATUS_FIELD_MASK) : (uint8_t)stamp;
             if (!automatic_data || !automatic || payload_size - offset < 4) {
                 return false;
             }
@@ -120,8 +136,10 @@ bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, ui
             offset += 4;
         }
         movement_record_t record = movement_record_from_data(stamp, automatic);
+        bool has_heart_status = record.heart_quality != MOVEMENT_HEART_QUALITY_UNSPECIFIED;
         if (!movement_record_valid(record) || (record.suspected_movement && version < MOTION_VERSION) ||
-            (record.movement_saved && version < REVIEWED_VERSION)) {
+            (record.movement_saved && version < REVIEWED_VERSION) || has_heart_status != heart_status ||
+            (record.heart_quality == MOVEMENT_HEART_QUALITY_ESTIMATED && version < HEART_ESTIMATED_VERSION)) {
             return false;
         }
         stamps[i] = stamp;
@@ -163,6 +181,9 @@ static uint64_t match_key(uint32_t stamp, uint16_t automatic_data)
     movement_record_t record = movement_record_from_data(stamp, automatic_data);
     record.movement_saved = false;
     record.detail_only = false;
+    if (record.heart_quality != MOVEMENT_HEART_QUALITY_MISSING) {
+        record.heart_quality = MOVEMENT_HEART_QUALITY_UNSPECIFIED;
+    }
     return (uint64_t)stamp << 8 | movement_record_automatic_data(record);
 }
 

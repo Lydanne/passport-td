@@ -1,5 +1,7 @@
 #pragma once
 
+#include "movement_heart.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -16,17 +18,22 @@ typedef struct {
     uint16_t hourly_reference;
     uint16_t daily_reference;
     uint8_t heart_movement_min_bpm;
+    uint8_t heart_analysis_rate;
+    uint8_t heart_min_coverage_seconds;
 } movement_settings_t;
 
 enum { MOVEMENT_BRIGHTNESS_MIN = 20, MOVEMENT_REFERENCE_MAX = 999 };
 
-#define MOVEMENT_SETTINGS_DEFAULT { .theme = MOVEMENT_THEME_PINK, .volume = 70, .brightness = 65 }
+#define MOVEMENT_SETTINGS_DEFAULT { .theme = MOVEMENT_THEME_PINK, .volume = 70, .brightness = 65, \
+                                    .heart_analysis_rate = MOVEMENT_HEART_ANALYSIS_RATE_DEFAULT, \
+                                    .heart_min_coverage_seconds = MOVEMENT_HEART_COVERAGE_SECONDS_DEFAULT }
 
 typedef enum {
     MOVEMENT_SETTING_THEME, MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_BRIGHTNESS,
     MOVEMENT_SETTING_RECORD_GUARD, MOVEMENT_SETTING_HOURLY_REFERENCE,
-    MOVEMENT_SETTING_DAILY_REFERENCE, MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM,
-    MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_CLEAR,
+    MOVEMENT_SETTING_DAILY_REFERENCE, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_CLEAR,
+    MOVEMENT_SETTING_HEART_ANALYSIS_RATE, MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM,
+    MOVEMENT_SETTING_HEART_MIN_COVERAGE, MOVEMENT_SETTING_HEART_SAVE, MOVEMENT_SETTING_HEART_CLEAR,
 } movement_setting_field_t;
 
 typedef struct {

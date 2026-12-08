@@ -1,9 +1,5 @@
 #include "movement_settings.h"
 
-#include "movement_heart.h"
-
-enum { SETTING_COUNT = MOVEMENT_SETTING_CLEAR + 1 };
-
 static int adjust_value(int current, int minimum, int maximum, int delta)
 {
     int value = current + delta;
@@ -16,8 +12,12 @@ static int adjust_value(int current, int minimum, int maximum, int delta)
 void movement_settings_arrow(movement_settings_editor_t *editor, movement_settings_t *settings, bool up, bool held)
 {
     if (!editor->editing) {
-        unsigned step = up ? SETTING_COUNT - 1 : 1;
-        editor->field = (editor->field + step) % SETTING_COUNT;
+        bool heart = editor->field >= MOVEMENT_SETTING_HEART_ANALYSIS_RATE;
+        unsigned first = heart ? MOVEMENT_SETTING_HEART_ANALYSIS_RATE : MOVEMENT_SETTING_THEME;
+        unsigned last = heart ? MOVEMENT_SETTING_HEART_CLEAR : MOVEMENT_SETTING_CLEAR;
+        unsigned count = last - first + 1;
+        unsigned step = up ? count - 1 : 1;
+        editor->field = first + (editor->field - first + step) % count;
         return;
     }
 
@@ -44,6 +44,10 @@ void movement_settings_arrow(movement_settings_editor_t *editor, movement_settin
         settings->daily_reference = adjust_value(settings->daily_reference, 0, MOVEMENT_REFERENCE_MAX,
                                                  direction * numeric_step);
         break;
+    case MOVEMENT_SETTING_HEART_ANALYSIS_RATE:
+        settings->heart_analysis_rate = adjust_value(settings->heart_analysis_rate, MOVEMENT_HEART_ANALYSIS_RATE_MIN,
+                                                     MOVEMENT_HEART_ANALYSIS_RATE_MAX, direction);
+        break;
     case MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM: {
         const int off = MOVEMENT_HEART_MIN_BPM - 1;
         int current = settings->heart_movement_min_bpm ? settings->heart_movement_min_bpm : off;
@@ -51,8 +55,14 @@ void movement_settings_arrow(movement_settings_editor_t *editor, movement_settin
         settings->heart_movement_min_bpm = next == off ? 0 : next;
         break;
     }
+    case MOVEMENT_SETTING_HEART_MIN_COVERAGE:
+        settings->heart_min_coverage_seconds = adjust_value(settings->heart_min_coverage_seconds,
+            MOVEMENT_HEART_COVERAGE_SECONDS_MIN, MOVEMENT_HEART_COVERAGE_SECONDS_MAX, direction * numeric_step);
+        break;
     case MOVEMENT_SETTING_SAVE:
     case MOVEMENT_SETTING_CLEAR:
+    case MOVEMENT_SETTING_HEART_SAVE:
+    case MOVEMENT_SETTING_HEART_CLEAR:
         break;
     }
 }
@@ -63,10 +73,10 @@ movement_setting_action_t movement_settings_confirm(movement_settings_editor_t *
         editor->editing = false;
         return MOVEMENT_SETTINGS_STAY;
     }
-    if (editor->field == MOVEMENT_SETTING_SAVE) {
+    if (editor->field == MOVEMENT_SETTING_SAVE || editor->field == MOVEMENT_SETTING_HEART_SAVE) {
         return MOVEMENT_SETTINGS_SAVE;
     }
-    if (editor->field == MOVEMENT_SETTING_CLEAR) {
+    if (editor->field == MOVEMENT_SETTING_CLEAR || editor->field == MOVEMENT_SETTING_HEART_CLEAR) {
         return MOVEMENT_SETTINGS_OPEN_CLEAR;
     }
     editor->before_field = *settings;

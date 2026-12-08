@@ -11,6 +11,8 @@ esp_err_t movement_store_set_clock(uint32_t stamp);
 esp_err_t movement_store_get_settings(movement_settings_t *settings);
 esp_err_t movement_store_set_settings(movement_settings_t settings);
 esp_err_t movement_store_append(movement_log_t *log, uint32_t stamp);
+// Background heart monitoring can reuse an old slot that is still outside Entry Details.
+bool movement_store_heart_has_room(const movement_log_t *log);
 esp_err_t movement_store_append_record(movement_log_t *log, movement_record_t record);
 // Approve the current movement preview in place. Startup completes an interrupted save.
 esp_err_t movement_store_save_movement(movement_log_t *log, uint32_t through);
