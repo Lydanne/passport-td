@@ -9,15 +9,26 @@
 void movement_sound_saved(uint8_t volume);
 void movement_sound_blocked(uint8_t volume);
 
-enum {
-    MOVEMENT_HEART_PENDING = 0,
-    MOVEMENT_HEART_NO_SIGNAL = -1,
-    MOVEMENT_HEART_AUDIO_ERROR = -2,
-};
+typedef enum {
+    MOVEMENT_SOUND_HEART_IDLE,
+    MOVEMENT_SOUND_HEART_RUNNING,
+    MOVEMENT_SOUND_HEART_STOPPING,
+    MOVEMENT_SOUND_HEART_ERROR,
+} movement_sound_heart_state_t;
+
+typedef struct {
+    int64_t at_us;
+    uint8_t bpm;
+    bool suspected_movement;
+} movement_heart_estimate_t;
 
 // Called by the app task. The same worker owns capture and tone playback.
-bool movement_sound_start_heart_check(void);
+void movement_sound_set_heart_movement_min_bpm(uint8_t minimum_bpm);
+bool movement_sound_start_heart_check(int64_t deadline_us);
 void movement_sound_cancel_heart_check(void);
+void movement_sound_heart_stopped(uint8_t volume);
+void movement_sound_clear_heart_signal(void);
+movement_sound_heart_state_t movement_sound_heart_state(void);
 movement_heart_diagnostics_t movement_sound_heart_diagnostics(void);
-// Take the result once. Positive values are estimated BPM.
-int movement_sound_take_heart_result(void);
+void movement_sound_heart_waveform(movement_heart_waveform_t *waveform);
+bool movement_sound_take_heart_estimate(movement_heart_estimate_t *estimate);

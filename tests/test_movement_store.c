@@ -19,15 +19,27 @@ static bool clear_marker_present, legacy_clear_marker_present;
 static bool fail_write_clear_marker, fail_erase_clear_marker;
 static uint8_t flash_delete_automatic[(MOVEMENT_CAPACITY + 2) * sizeof(uint32_t)];
 static size_t delete_automatic_size;
-static bool fail_write_delete_automatic;
+static uint8_t flash_clear_heart[2 * sizeof(uint32_t) + MOVEMENT_CAPACITY * (sizeof(uint32_t) + sizeof(uint8_t))];
+static size_t clear_heart_size;
+static bool fail_write_clear_heart;
+static uint8_t flash_delete_record[2 * sizeof(uint32_t) + MOVEMENT_CAPACITY / 2 * (sizeof(uint32_t) + sizeof(uint16_t))];
+static size_t delete_record_size;
+static bool fail_write_delete_record, legacy_delete_record;
 static uint32_t flash_clock;
 static uint32_t flash_settings;
 static uint8_t flash_settings_v3[8];
+static uint8_t flash_settings_v4[10];
 static size_t settings_v3_size;
+static size_t settings_v4_size;
 static bool settings_present, fail_settings_write;
 static struct { uint32_t stamp, bpm; } flash_heart[MOVEMENT_LEGACY_HEART_CAPACITY];
 static size_t heart_size;
 static struct { uint32_t sequence; uint8_t bpm; } flash_automatic[MOVEMENT_CAPACITY + 2];
+enum { MOTION_GROUPS = MOVEMENT_CAPACITY / 32 + 2 };
+static uint32_t flash_motion[MOTION_GROUPS], flash_reviewed[MOTION_GROUPS], flash_detail_only[MOTION_GROUPS];
+static const char flag_prefixes[] = "hpm";
+static uint32_t flash_save_movement;
+static int review_writes_before_failure = -1;
 static bool fail_automatic_write, fail_automatic_erase;
 static int writes_before_failure = -1;
 static int erases_before_failure = -1;
@@ -44,6 +56,24 @@ static unsigned slot_for_key(const char *key)
     unsigned slot = (unsigned)strtoul(key + 1, NULL, 16);
     assert(slot < MOVEMENT_CAPACITY);
     return slot;
+}
+
+static bool motion_key(const char *key)
+{
+    return (key[0] == 'm' || key[0] == 'p' || key[0] == 'h') && strlen(key) == 9;
+}
+
+static uint32_t *motion_flags(char prefix)
+{
+    return prefix == 'm' ? flash_motion : (prefix == 'p' ? flash_reviewed : flash_detail_only);
+}
+
+static uint32_t *motion_value(const char *key)
+{
+    assert(motion_key(key));
+    unsigned group = (unsigned)strtoul(key + 1, NULL, 16);
+    assert(group < MOTION_GROUPS);
+    return &motion_flags(key[0])[group];
 }
 
 void vTaskDelay(TickType_t ticks)
@@ -133,6 +163,14 @@ esp_err_t nvs_set_u64(nvs_handle_t handle, const char *key, uint64_t value)
 esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
 {
     assert(handle == 1);
+    if (motion_key(key)) {
+        *value = *motion_value(key);
+        return *value ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+    }
+    if (!strcmp(key, "save_movement")) {
+        *value = flash_save_movement;
+        return *value ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+    }
     if (!strcmp(key, "settings")) {
         if (!settings_present) {
             return ESP_ERR_NVS_NOT_FOUND;
@@ -148,6 +186,17 @@ esp_err_t nvs_get_u32(nvs_handle_t handle, const char *key, uint32_t *value)
 esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 {
     assert(handle == 1);
+    if (motion_key(key)) {
+        if (key[0] == 'p' && review_writes_before_failure >= 0 && review_writes_before_failure-- == 0) {
+            return ESP_FAIL;
+        }
+        *motion_value(key) = value;
+        return ESP_OK;
+    }
+    if (!strcmp(key, "save_movement")) {
+        flash_save_movement = value;
+        return ESP_OK;
+    }
     assert(!strcmp(key, "clock"));
     flash_clock = value;
     return ESP_OK;
@@ -156,6 +205,17 @@ esp_err_t nvs_set_u32(nvs_handle_t handle, const char *key, uint32_t value)
 esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t *size)
 {
     assert(handle == 1);
+    if (!strcmp(key, "pending_delone") || !strcmp(key, "pending_delone2")) {
+        if (!delete_record_size || legacy_delete_record != !strcmp(key, "pending_delone")) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        if (data) {
+            assert(*size >= delete_record_size);
+            memcpy(data, flash_delete_record, delete_record_size);
+        }
+        *size = delete_record_size;
+        return ESP_OK;
+    }
     if (!strcmp(key, "pending_delauto")) {
         if (!delete_automatic_size) {
             return ESP_ERR_NVS_NOT_FOUND;
@@ -165,6 +225,17 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t 
             memcpy(data, flash_delete_automatic, delete_automatic_size);
         }
         *size = delete_automatic_size;
+        return ESP_OK;
+    }
+    if (!strcmp(key, "clear_heart")) {
+        if (!clear_heart_size) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        if (data) {
+            assert(*size >= clear_heart_size);
+            memcpy(data, flash_clear_heart, clear_heart_size);
+        }
+        *size = clear_heart_size;
         return ESP_OK;
     }
     if (!strcmp(key, "heart_v1")) {
@@ -183,6 +254,15 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t 
         }
         *size = settings_v3_size;
         memcpy(data, flash_settings_v3, *size);
+        return ESP_OK;
+    }
+    if (!strcmp(key, "settings_v4")) {
+        assert(*size == sizeof(flash_settings_v4));
+        if (!settings_v4_size) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        *size = settings_v4_size;
+        memcpy(data, flash_settings_v4, *size);
         return ESP_OK;
     }
     if (!strcmp(key, "pending_clear2") || !strcmp(key, "pending_clear")) {
@@ -204,22 +284,32 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *data, size_t 
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *data, size_t size)
 {
     assert(handle == 1);
-    if (!strcmp(key, "pending_delauto")) {
-        if (fail_write_delete_automatic) {
+    if (!strcmp(key, "pending_delone2")) {
+        if (fail_write_delete_record) {
             return ESP_FAIL;
         }
-        assert(size && size <= sizeof(flash_delete_automatic));
-        memcpy(flash_delete_automatic, data, size);
-        delete_automatic_size = size;
+        assert(size && size <= sizeof(flash_delete_record));
+        memcpy(flash_delete_record, data, size);
+        delete_record_size = size;
+        legacy_delete_record = false;
         return ESP_OK;
     }
-    if (!strcmp(key, "settings_v3")) {
-        assert(size == sizeof(flash_settings_v3));
+    if (!strcmp(key, "clear_heart")) {
+        if (fail_write_clear_heart) {
+            return ESP_FAIL;
+        }
+        assert(size && size <= sizeof(flash_clear_heart));
+        memcpy(flash_clear_heart, data, size);
+        clear_heart_size = size;
+        return ESP_OK;
+    }
+    if (!strcmp(key, "settings_v4")) {
+        assert(size == sizeof(flash_settings_v4));
         if (fail_settings_write) {
             return ESP_FAIL;
         }
-        memcpy(flash_settings_v3, data, size);
-        settings_v3_size = size;
+        memcpy(flash_settings_v4, data, size);
+        settings_v4_size = size;
         return ESP_OK;
     }
     if (!strcmp(key, "pending_clear2")) {
@@ -241,9 +331,19 @@ esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *data, s
 esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
 {
     assert(handle == 1);
+    if (!strcmp(key, "pending_delone") || !strcmp(key, "pending_delone2")) {
+        assert(delete_record_size);
+        delete_record_size = 0;
+        return ESP_OK;
+    }
     if (!strcmp(key, "pending_delauto")) {
         assert(delete_automatic_size);
         delete_automatic_size = 0;
+        return ESP_OK;
+    }
+    if (!strcmp(key, "clear_heart")) {
+        assert(clear_heart_size);
+        clear_heart_size = 0;
         return ESP_OK;
     }
     if (!strcmp(key, "heart_v1")) {
@@ -262,6 +362,19 @@ esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key)
             return ESP_FAIL;
         }
         *value = 0;
+        return ESP_OK;
+    }
+    if (motion_key(key)) {
+        uint32_t *value = motion_value(key);
+        if (!*value) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        *value = 0;
+        return ESP_OK;
+    }
+    if (!strcmp(key, "save_movement")) {
+        assert(flash_save_movement);
+        flash_save_movement = 0;
         return ESP_OK;
     }
     if (!strcmp(key, "pending_clear2")) {
@@ -307,9 +420,14 @@ esp_err_t nvs_commit(nvs_handle_t handle)
 
 static esp_err_t iterate_from(unsigned first, int type, nvs_iterator_t *iterator)
 {
-    unsigned limit = type == NVS_TYPE_U64 ? MOVEMENT_CAPACITY : sizeof(flash_automatic) / sizeof(flash_automatic[0]);
+    unsigned limit = type == NVS_TYPE_U64 ? MOVEMENT_CAPACITY :
+                     type == NVS_TYPE_U8 ? sizeof(flash_automatic) / sizeof(flash_automatic[0]) :
+                                           3 * MOTION_GROUPS;
     for (unsigned slot = first; slot < limit; ++slot) {
-        if (type == NVS_TYPE_U64 ? flash_records[slot] != 0 : flash_automatic[slot].bpm != 0) {
+        bool present = type == NVS_TYPE_U64 ? flash_records[slot] != 0 :
+                       type == NVS_TYPE_U8 ? flash_automatic[slot].bpm != 0 :
+                       motion_flags(flag_prefixes[slot % 3])[slot / 3] != 0;
+        if (present) {
             iterator_storage.slot = slot;
             iterator_storage.type = type;
             *iterator = &iterator_storage;
@@ -322,7 +440,7 @@ static esp_err_t iterate_from(unsigned first, int type, nvs_iterator_t *iterator
 
 esp_err_t nvs_entry_find_in_handle(nvs_handle_t handle, int type, nvs_iterator_t *iterator)
 {
-    assert(handle == 1 && (type == NVS_TYPE_U64 || type == NVS_TYPE_U8));
+    assert(handle == 1 && (type == NVS_TYPE_U64 || type == NVS_TYPE_U8 || type == NVS_TYPE_U32));
     return iterate_from(0, type, iterator);
 }
 
@@ -335,8 +453,10 @@ esp_err_t nvs_entry_info(nvs_iterator_t iterator, nvs_entry_info_t *entry)
 {
     if (iterator->type == NVS_TYPE_U64) {
         snprintf(entry->key, sizeof(entry->key), "f%03x", iterator->slot);
-    } else {
+    } else if (iterator->type == NVS_TYPE_U8) {
         snprintf(entry->key, sizeof(entry->key), "a%08" PRIx32, flash_automatic[iterator->slot].sequence);
+    } else {
+        snprintf(entry->key, sizeof(entry->key), "%c%08x", flag_prefixes[iterator->slot % 3], iterator->slot / 3);
     }
     return ESP_OK;
 }
@@ -418,10 +538,10 @@ static void test_settings_persistence(void)
 {
     const movement_settings_t defaults = MOVEMENT_SETTINGS_DEFAULT;
     movement_settings_t settings = {0};
-    assert(movement_store_get_settings(&settings) == ESP_OK && !settings_present && !settings_v3_size);
+    assert(movement_store_get_settings(&settings) == ESP_OK && !settings_present && !settings_v3_size && !settings_v4_size);
     assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
            settings.brightness == defaults.brightness && !settings.record_guard_disabled);
-    assert(!settings.hourly_reference && !settings.daily_reference);
+    assert(!settings.hourly_reference && !settings.daily_reference && !settings.heart_movement_min_bpm);
 
     const unsigned entry_count = log.count;
     const uint32_t last_sequence = log.last_sequence;
@@ -443,44 +563,61 @@ static void test_settings_persistence(void)
     assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 90 && settings.brightness == 45);
     assert(settings.record_guard_disabled && !settings.hourly_reference && !settings.daily_reference);
 
+    const uint8_t legacy_v3[] = {4, 0, 12, 0, MOVEMENT_THEME_DARK, 80, 64, 0x80};
+    memcpy(flash_settings_v3, legacy_v3, sizeof(legacy_v3));
+    settings_v3_size = sizeof(legacy_v3);
+    assert(movement_store_get_settings(&settings) == ESP_OK && !settings_v4_size);
+    assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 80 && settings.brightness == 64);
+    assert(settings.record_guard_disabled && settings.hourly_reference == 4 && settings.daily_reference == 12);
+    assert(!settings.heart_movement_min_bpm);
+
     movement_settings_t saved = {
         .theme = MOVEMENT_THEME_DARK, .brightness = MOVEMENT_BRIGHTNESS_MIN, .record_guard_disabled = true,
-        .hourly_reference = 7, .daily_reference = MOVEMENT_REFERENCE_MAX,
+        .hourly_reference = 7, .daily_reference = MOVEMENT_REFERENCE_MAX, .heart_movement_min_bpm = 150,
     };
-    assert(movement_store_set_settings(saved) == ESP_OK && settings_v3_size == sizeof(flash_settings_v3));
+    assert(movement_store_set_settings(saved) == ESP_OK && settings_v4_size == sizeof(flash_settings_v4));
     assert(flash_settings == UINT32_C(0x02815a2d));
+    assert(!memcmp(flash_settings_v3, legacy_v3, sizeof(legacy_v3)));
     assert(reboot() == ESP_OK && log.count == entry_count && log.last_sequence == last_sequence);
     assert(movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_DARK && settings.volume == 0 &&
            settings.brightness == MOVEMENT_BRIGHTNESS_MIN && settings.record_guard_disabled);
     assert(settings.hourly_reference == saved.hourly_reference && settings.daily_reference == saved.daily_reference);
+    assert(settings.heart_movement_min_bpm == saved.heart_movement_min_bpm);
     uint32_t clock;
     assert(movement_store_get_clock(&clock) == ESP_OK && clock == 100);
 
-    uint8_t original[sizeof(flash_settings_v3)];
-    memcpy(original, flash_settings_v3, sizeof(original));
+    uint8_t original[sizeof(flash_settings_v4)];
+    memcpy(original, flash_settings_v4, sizeof(original));
     assert(movement_store_set_settings((movement_settings_t){.volume = 101, .brightness = 65}) == ESP_ERR_INVALID_ARG);
     assert(movement_store_set_settings((movement_settings_t){.theme = MOVEMENT_THEME_DARK, .volume = 60}) == ESP_ERR_INVALID_ARG);
     assert(movement_store_set_settings((movement_settings_t){.theme = (movement_theme_t)2, .volume = 60, .brightness = 65}) == ESP_ERR_INVALID_ARG);
     assert(movement_store_set_settings((movement_settings_t){.brightness = 65, .hourly_reference = MOVEMENT_REFERENCE_MAX + 1}) == ESP_ERR_INVALID_ARG);
     assert(movement_store_set_settings((movement_settings_t){.brightness = 65, .daily_reference = MOVEMENT_REFERENCE_MAX + 1}) == ESP_ERR_INVALID_ARG);
-    assert(!memcmp(flash_settings_v3, original, sizeof(original)));
+    assert(movement_store_set_settings((movement_settings_t){
+        .brightness = 65, .heart_movement_min_bpm = MOVEMENT_HEART_MIN_BPM - 1,
+    }) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_set_settings((movement_settings_t){
+        .brightness = 65, .heart_movement_min_bpm = MOVEMENT_HEART_MAX_BPM + 1,
+    }) == ESP_ERR_INVALID_ARG);
+    assert(!memcmp(flash_settings_v4, original, sizeof(original)));
 
     fail_settings_write = true;
     assert(movement_store_set_settings(defaults) == ESP_FAIL);
-    assert(!memcmp(flash_settings_v3, original, sizeof(original)));
+    assert(!memcmp(flash_settings_v4, original, sizeof(original)));
     fail_settings_write = false;
 
-    --settings_v3_size;
+    --settings_v4_size;
     assert(reboot() == ESP_OK && log.count == entry_count);
     assert(movement_store_get_settings(&settings) == ESP_ERR_INVALID_STATE);
     assert(settings.theme == defaults.theme && settings.volume == defaults.volume &&
            settings.brightness == defaults.brightness && !settings.record_guard_disabled);
-    assert(!settings.hourly_reference && !settings.daily_reference);
+    assert(!settings.hourly_reference && !settings.daily_reference && !settings.heart_movement_min_bpm);
     assert(movement_store_set_settings((movement_settings_t){.volume = 100, .brightness = 100}) == ESP_OK);
     assert(reboot() == ESP_OK && movement_store_get_settings(&settings) == ESP_OK);
     assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 100 && settings.brightness == 100);
-    assert(!settings.record_guard_disabled && !settings.hourly_reference && !settings.daily_reference);
+    assert(!settings.record_guard_disabled && !settings.hourly_reference && !settings.daily_reference &&
+           !settings.heart_movement_min_bpm);
 }
 
 static void test_clear_records(void)
@@ -572,7 +709,7 @@ static void test_automatic_records(void)
     assert(reboot() == ESP_OK && movement_log_newest(&log, 0).automatic_bpm == 0);
 
     const uint32_t stamps[] = {31, 31, 31};
-    const uint8_t rates[] = {143, 0, 145};
+    const uint16_t rates[] = {143, 0, 145};
     writes_before_failure = 2;
     assert(movement_store_import_records(&log, stamps, rates, 3) == ESP_FAIL && marker_present);
     writes_before_failure = -1;
@@ -598,29 +735,62 @@ static void test_automatic_records(void)
 
 static void test_automatic_wraparound(void)
 {
-    assert(movement_store_append_record(&log, (movement_record_t){.stamp = 17, .automatic_bpm = 145}) == ESP_OK);
+    assert(movement_store_append_record(&log, (movement_record_t){
+        .stamp = 17, .automatic_bpm = 145, .suspected_movement = true,
+    }) == ESP_OK);
     for (unsigned i = 1; i < MOVEMENT_CAPACITY; ++i) {
         assert(movement_store_append(&log, 17 + i) == ESP_OK);
     }
-    const movement_record_t incoming = {.stamp = 8192, .automatic_bpm = 146};
+    const movement_record_t incoming = {.stamp = 8192, .automatic_bpm = 146, .suspected_movement = true};
     writes_before_failure = 0;
     assert(movement_store_append_record(&log, incoming) == ESP_FAIL);
     writes_before_failure = -1;
     assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY);
     assert(log.last_sequence == MOVEMENT_CAPACITY);
     assert(movement_log_newest(&log, log.count - 1).automatic_bpm == 145);
+    assert(movement_log_newest(&log, log.count - 1).suspected_movement);
     assert(movement_store_append_record(&log, incoming) == ESP_OK);
     assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY);
-    assert(movement_log_newest(&log, 0).automatic_bpm == 146);
+    assert(movement_log_newest(&log, 0).automatic_bpm == 146 && movement_log_newest(&log, 0).suspected_movement);
     uint8_t bpm;
     assert(nvs_get_u8(1, "a00000001", &bpm) == ESP_ERR_NVS_NOT_FOUND);
+    assert(!flash_motion[0]);
     assert(movement_store_clear(&log) == ESP_OK);
+}
+
+static void test_motion_flag_recovery(void)
+{
+    assert(reboot() == ESP_OK && log.count == 0);
+    const movement_record_t original = {.stamp = 342, .automatic_bpm = 140, .suspected_movement = true};
+    assert(movement_store_append_record(&log, original) == ESP_OK);
+    uint8_t bpm;
+    assert(nvs_get_u8(1, "a00000001", &bpm) == ESP_OK && bpm == 140);
+    const uint32_t stamps[] = {350, 430};
+    const uint16_t data[] = {movement_record_automatic_data(original), movement_record_automatic_data(original)};
+    writes_before_failure = 1;
+    assert(movement_store_import_records(&log, stamps, data, 2) == ESP_FAIL);
+    writes_before_failure = -1;
+    assert(reboot() == ESP_OK && log.count == 1 && flash_motion[0] == 1);
+    assert(movement_log_newest(&log, 0).suspected_movement);
+
+    assert(movement_store_import_records(&log, stamps, data, 2) == ESP_OK);
+    assert(reboot() == ESP_OK && log.count == 3 && flash_motion[0] == 7);
+    assert(movement_log_newest(&log, 0).suspected_movement);
+    assert(movement_store_undo(&log) == ESP_OK && flash_motion[0] == 3);
+    assert(movement_store_append_record(&log, (movement_record_t){.stamp = 430, .automatic_bpm = 140}) == ESP_OK);
+    assert(reboot() == ESP_OK && flash_motion[0] == 3 && !movement_log_newest(&log, 0).suspected_movement);
+
+    assert(movement_store_append(&log, 500) == ESP_OK);
+    assert(movement_store_clear_heart(&log, NULL) == ESP_OK);
+    assert(reboot() == ESP_OK && !flash_motion[0] && log.count == 2);
+    assert(movement_log_newest(&log, 0).stamp == 500 && !movement_log_newest(&log, 0).suspected_movement);
+    assert(movement_log_newest(&log, 1).automatic_bpm == 140 && movement_log_newest(&log, 1).detail_only);
 }
 
 static void test_legacy_experimental_records(void)
 {
     uint32_t stamps[MOVEMENT_LEGACY_HEART_CAPACITY];
-    uint8_t rates[MOVEMENT_LEGACY_HEART_CAPACITY];
+    uint16_t rates[MOVEMENT_LEGACY_HEART_CAPACITY];
     unsigned count = 9;
     assert(movement_store_get_legacy_automatic(stamps, rates, &count) == ESP_OK && !count);
     flash_heart[0].stamp = 3;
@@ -640,67 +810,218 @@ static void test_legacy_experimental_records(void)
     assert(movement_store_remove_legacy_automatic() == ESP_OK && !heart_size);
 }
 
-static void test_delete_automatic_recovery(void)
+static void test_save_movement_recovery(void)
+{
+    assert(movement_store_clear(&log) == ESP_OK && reboot() == ESP_OK);
+    movement_record_t motion = {.stamp = 12, .automatic_bpm = 115, .suspected_movement = true};
+    assert(movement_store_append_record(&log, motion) == ESP_OK);
+    for (unsigned i = 1; i <= 31; ++i) {
+        assert(movement_store_append(&log, motion.stamp + i) == ESP_OK);
+    }
+    motion.stamp += 32;
+    motion.automatic_bpm = 190;
+    assert(movement_store_append_record(&log, motion) == ESP_OK);
+    assert(movement_store_save_movement(&log, 32) == ESP_ERR_INVALID_STATE && !flash_save_movement);
+    assert(reboot() == ESP_OK && movement_record_pending(movement_log_newest(&log, 0)));
+    assert(movement_day_stats(&log, 0).record_count == 31);
+
+    // The second group write fails after the first group reached Flash.
+    review_writes_before_failure = 1;
+    assert(movement_store_save_movement(&log, 33) == ESP_FAIL);
+    assert(flash_save_movement == 33 && flash_reviewed[0] == 1 && !flash_reviewed[1]);
+    assert(movement_day_stats(&log, 0).record_count == 31);
+    assert(reboot() == ESP_OK && log.count == 33 && !flash_save_movement);
+    assert(movement_day_stats(&log, 0).record_count == log.count);
+    movement_record_t latest = movement_log_newest(&log, 0);
+    assert(latest.movement_saved && latest.suspected_movement && latest.stamp == motion.stamp);
+    assert(latest.automatic_bpm == 190 && movement_log_newest(&log, 32).movement_saved);
+
+    assert(movement_store_undo(&log) == ESP_OK && !flash_reviewed[1]);
+    assert(movement_store_append_record(&log, motion) == ESP_OK);
+    assert(reboot() == ESP_OK && movement_record_pending(movement_log_newest(&log, 0)));
+    assert(movement_store_save_movement(&log, 33) == ESP_OK && !flash_save_movement);
+    assert(movement_log_newest(&log, 0).movement_saved && log.count == 33);
+    assert(movement_store_clear_heart(&log, NULL) == ESP_OK && reboot() == ESP_OK);
+    assert(log.count == 33 && flash_reviewed[0] == 1 && flash_reviewed[1] == 1);
+    assert(movement_log_newest(&log, 0).detail_only && movement_log_newest(&log, 32).detail_only);
+}
+
+static void test_clear_heart_recovery(void)
 {
     assert(movement_store_clear(&log) == ESP_OK);
     const uint32_t stamps[] = {58, 43, 58, 14, 15, 58};
-    const uint8_t rates[] = {144, 0, 0, 146, 0, 148};
+    const movement_record_t candidate = {.automatic_bpm = 148, .suspected_movement = true};
+    const movement_record_t reviewed = {.automatic_bpm = 144, .suspected_movement = true, .movement_saved = true};
+    const uint16_t pending = movement_record_automatic_data(candidate);
+    const uint16_t rates[] = {pending, 0, movement_record_automatic_data(reviewed), 146, 0, pending};
     assert(movement_store_import_records(&log, stamps, rates, 6) == ESP_OK);
     flash_heart[0].stamp = 15;
     flash_heart[0].bpm = 145;
     heart_size = sizeof(flash_heart[0]);
     const uint64_t original = flash_records[0];
 
-    fail_write_delete_automatic = true;
-    assert(movement_store_delete_automatic(&log) == ESP_FAIL);
-    assert(!delete_automatic_size && flash_records[0] == original && log.count == 6 && heart_size);
-    fail_write_delete_automatic = false;
+    fail_write_clear_heart = true;
+    assert(movement_store_clear_heart(&log, NULL) == ESP_FAIL);
+    assert(!clear_heart_size && flash_records[0] == original && log.count == 6 && heart_size);
+    fail_write_clear_heart = false;
     writes_before_failure = 2;
-    assert(movement_store_delete_automatic(&log) == ESP_FAIL);
-    assert(delete_automatic_size && flash_records[0] != original && log.count == 6);
-    assert(reboot() == ESP_FAIL && delete_automatic_size);
+    assert(movement_store_clear_heart(&log, NULL) == ESP_FAIL);
+    assert(clear_heart_size && flash_records[0] != original && log.count == 6);
+    assert(reboot() == ESP_FAIL && clear_heart_size);
     writes_before_failure = -1;
     fail_automatic_erase = true;
-    assert(reboot() == ESP_FAIL && delete_automatic_size);
+    assert(reboot() == ESP_FAIL && clear_heart_size);
     fail_automatic_erase = false;
-    assert(reboot() == ESP_OK && !delete_automatic_size && !heart_size);
-    assert(log.count == 3 && log.last_sequence == 3);
+    assert(reboot() == ESP_OK && !clear_heart_size && !heart_size);
+    assert(log.count == 4 && log.last_sequence == 4);
+    assert(movement_day_stats(&log, 0).record_count == 4);
     assert(movement_log_newest(&log, 0).stamp == 15 && !movement_log_newest(&log, 0).automatic_bpm);
-    assert(movement_log_newest(&log, 1).stamp == 58 && !movement_log_newest(&log, 1).automatic_bpm);
-    assert(movement_log_newest(&log, 2).stamp == 43 && !movement_log_newest(&log, 2).automatic_bpm);
+    movement_record_t regular = movement_log_newest(&log, 1);
+    assert(regular.stamp == 14 && regular.automatic_bpm == 146 && regular.detail_only);
+    movement_record_t saved = movement_log_newest(&log, 2);
+    assert(saved.stamp == 58 && saved.automatic_bpm == 144 && saved.detail_only && saved.movement_saved);
+    assert(movement_log_newest(&log, 3).stamp == 43 && !movement_log_newest(&log, 3).automatic_bpm);
+    unsigned total = 9;
+    movement_heart_history(&log, false, 0, NULL, 0, &total);
+    assert(total == 0);
     uint8_t bpm;
     assert(nvs_get_u8(1, "a00000001", &bpm) == ESP_ERR_NVS_NOT_FOUND);
     assert(nvs_get_u8(1, "a00000004", &bpm) == ESP_ERR_NVS_NOT_FOUND);
     assert(nvs_get_u8(1, "a00000006", &bpm) == ESP_ERR_NVS_NOT_FOUND);
-    assert(movement_store_append(&log, 10) == ESP_OK && reboot() == ESP_OK && log.count == 4);
-    assert(movement_log_newest(&log, 0).stamp == 10 && !movement_log_newest(&log, 0).automatic_bpm);
-    assert(movement_store_undo(&log) == ESP_OK);
+    assert(movement_store_append_record(&log, (movement_record_t){.stamp = 10, .automatic_bpm = 149}) == ESP_OK);
+    movement_heart_history(&log, false, 0, NULL, 0, &total);
+    assert(total == 1);
+    assert(movement_store_append_record(&log, candidate) == ESP_OK);
+    assert(movement_store_append(&log, 11) == ESP_OK);
+    uint32_t tracked = log.last_sequence;
+    assert(movement_store_clear_heart(&log, &tracked) == ESP_OK && tracked == 6);
+    assert(reboot() == ESP_OK && log.count == 6 && movement_log_newest(&log, 0).stamp == 11);
 
-    // A legacy-only experimental journal can be deleted without rewriting manual entries.
+    // An old experimental journal can be cleared when all details are already retained.
     heart_size = sizeof(flash_heart[0]);
     writes_before_failure = 0;
-    assert(movement_store_delete_automatic(&log) == ESP_OK && !heart_size && log.count == 3);
+    assert(movement_store_clear_heart(&log, NULL) == ESP_OK && !heart_size && log.count == 6);
     writes_before_failure = -1;
 }
 
-static void test_delete_automatic_wrapped_and_empty(void)
+static void test_clear_heart_wrapped_and_empty(void)
 {
     assert(movement_store_clear(&log) == ESP_OK);
     for (unsigned i = 0; i < MOVEMENT_CAPACITY + 1; ++i) {
-        movement_record_t record = {.stamp = i, .automatic_bpm = i == 1 || i == MOVEMENT_CAPACITY ? 149 : 0};
+        movement_record_t record = {.stamp = i, .automatic_bpm = i == 1 || i == MOVEMENT_CAPACITY ? 149 : 0,
+                                    .suspected_movement = i == 1};
         assert(movement_store_append_record(&log, record) == ESP_OK);
     }
     assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY && log.last_sequence == MOVEMENT_CAPACITY + 1);
-    assert(movement_store_delete_automatic(&log) == ESP_OK);
-    assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY - 2);
+    assert(movement_store_clear_heart(&log, NULL) == ESP_OK);
+    assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY - 1);
     for (unsigned i = 0; i < log.count; ++i) {
         movement_record_t record = movement_log_newest(&log, i);
-        assert(record.stamp == MOVEMENT_CAPACITY - 1 - i && !record.automatic_bpm);
+        assert(record.stamp == MOVEMENT_CAPACITY - i);
+        assert(record.automatic_bpm == (i == 0 ? 149 : 0) && record.detail_only == (i == 0));
     }
     assert(movement_store_clear(&log) == ESP_OK);
-    assert(movement_store_append_record(&log, (movement_record_t){.stamp = 33, .automatic_bpm = 146}) == ESP_OK);
-    assert(movement_store_delete_automatic(&log) == ESP_OK);
+    movement_record_t pending = {.stamp = 33, .automatic_bpm = 146, .suspected_movement = true};
+    assert(movement_store_append_record(&log, pending) == ESP_OK);
+    assert(movement_store_clear_heart(&log, NULL) == ESP_OK);
     assert(reboot() == ESP_OK && !log.count && !log.last_sequence);
+}
+
+static void test_legacy_delete_recovery(void)
+{
+    assert(movement_store_clear(&log) == ESP_OK);
+    assert(movement_store_append_record(&log, (movement_record_t){.stamp = 18, .automatic_bpm = 145}) == ESP_OK);
+    assert(movement_store_append(&log, 21) == ESP_OK);
+    const uint32_t old_delete_automatic[] = {1, 2, 21};
+    memcpy(flash_delete_automatic, old_delete_automatic, sizeof(old_delete_automatic));
+    delete_automatic_size = sizeof(old_delete_automatic);
+    assert(reboot() == ESP_OK && !delete_automatic_size && log.count == 1);
+    assert(movement_log_newest(&log, 0).stamp == 21 && !movement_log_newest(&log, 0).automatic_bpm);
+
+    assert(movement_store_append(&log, 23) == ESP_OK);
+    assert(movement_store_append(&log, 32) == ESP_OK);
+    assert(movement_store_append(&log, 40) == ESP_OK);
+    const uint32_t old_delete_record[] = {2, 1, 21};
+    memcpy(flash_delete_record, old_delete_record, sizeof(old_delete_record));
+    flash_delete_record[sizeof(old_delete_record)] = 0;
+    delete_record_size = sizeof(old_delete_record) + 1;
+    legacy_delete_record = true;
+    assert(reboot() == ESP_OK && !delete_record_size && log.count == 3);
+    assert(movement_log_newest(&log, 2).stamp == 21 && movement_log_newest(&log, 1).stamp == 32);
+    assert(movement_store_clear(&log) == ESP_OK);
+}
+
+static void test_edit_and_delete_record(void)
+{
+    assert(movement_store_clear(&log) == ESP_OK && reboot() == ESP_OK);
+    const movement_record_t reviewed = {
+        .stamp = 70, .automatic_bpm = 150, .suspected_movement = true, .movement_saved = true, .detail_only = true,
+    };
+    const movement_record_t pending = {.stamp = 73, .automatic_bpm = 153, .suspected_movement = true};
+    assert(movement_store_append_record(&log, reviewed) == ESP_OK);
+    assert(movement_store_append(&log, reviewed.stamp) == ESP_OK);
+    assert(movement_store_append_record(&log, pending) == ESP_OK);
+    assert(movement_store_append(&log, 74) == ESP_OK);
+    assert(movement_store_append(&log, 75) == ESP_OK);
+    assert(movement_store_append(&log, 76) == ESP_OK);
+    assert(movement_store_append(&log, 77) == ESP_OK);
+
+    uint32_t moved_stamp = MOVEMENT_DAY + 10;
+    writes_before_failure = 0;
+    assert(movement_store_update_time(&log, 1, moved_stamp) == ESP_FAIL);
+    assert(movement_log_newest(&log, 6).stamp == 70);
+    writes_before_failure = -1;
+    assert(movement_store_update_time(&log, 1, UINT32_MAX) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_update_time(&log, 1, moved_stamp) == ESP_OK);
+    assert(reboot() == ESP_OK);
+    assert(movement_log_newest(&log, 5).stamp == 70);
+    assert(movement_log_newest(&log, 6).stamp == moved_stamp && movement_log_newest(&log, 6).movement_saved);
+    assert(movement_day_stats(&log, 1).record_count == 1 && movement_day_stats(&log, 0).record_count == 5);
+
+    fail_write_delete_record = true;
+    assert(movement_store_delete_record(&log, 3, NULL) == ESP_FAIL && !delete_record_size);
+    assert(reboot() == ESP_OK && log.count == 7);
+    fail_write_delete_record = false;
+    writes_before_failure = 1;
+    assert(movement_store_delete_record(&log, 3, NULL) == ESP_FAIL && delete_record_size);
+    assert(log.count == 7 && movement_record_pending(movement_log_newest(&log, 4)));
+    writes_before_failure = -1;
+    assert(reboot() == ESP_OK && log.count == 6 && log.last_sequence == 7 && !delete_record_size);
+    assert(movement_log_newest(&log, 4).stamp == 70 && !movement_log_newest(&log, 4).automatic_bpm);
+    movement_record_t saved = movement_log_newest(&log, 5);
+    assert(saved.stamp == moved_stamp && saved.automatic_bpm == 150 && saved.movement_saved && saved.detail_only);
+
+    uint32_t tracked = 7;
+    assert(movement_store_delete_record(&log, 6, &tracked) == ESP_OK && tracked == 6);
+    assert(reboot() == ESP_OK && log.count == 5 && log.last_sequence == 6);
+    assert(movement_log_newest(&log, 0).stamp == 77);
+    assert(movement_store_delete_record(&log, 1, NULL) == ESP_ERR_INVALID_ARG);
+    assert(movement_store_delete_record(&log, 2, &tracked) == ESP_OK && tracked == 6);
+    assert(movement_store_delete_record(&log, 6, &tracked) == ESP_OK && !tracked);
+    assert(reboot() == ESP_OK && log.count == 3 && log.last_sequence == 5);
+    assert(!flash_reviewed[0] && !flash_motion[0]);
+
+    assert(movement_store_clear(&log) == ESP_OK && movement_store_append(&log, 70) == ESP_OK);
+    assert(movement_store_delete_record(&log, 1, NULL) == ESP_OK && !log.count && !log.last_sequence);
+    assert(reboot() == ESP_OK && !log.count);
+}
+
+static void test_delete_record_in_full_ring(void)
+{
+    for (unsigned i = 1; i <= MOVEMENT_CAPACITY + 3; ++i) {
+        assert(movement_store_append(&log, i) == ESP_OK);
+    }
+    uint32_t target = 4 + (MOVEMENT_CAPACITY - 1) / 2;
+    uint32_t tracked = target - 1;
+    assert(movement_store_delete_record(&log, target, &tracked) == ESP_OK && tracked == target);
+    assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY - 1);
+    for (unsigned i = 0; i < log.count; ++i) {
+        uint32_t stamp = log.last_sequence - i;
+        assert(movement_log_newest(&log, i).stamp == stamp - (stamp <= target));
+    }
+    assert(movement_store_append(&log, MOVEMENT_CAPACITY + 4) == ESP_OK);
+    assert(reboot() == ESP_OK && log.count == MOVEMENT_CAPACITY);
+    assert(movement_log_newest(&log, log.count - 1).stamp == 4);
 }
 
 int main(void)
@@ -712,7 +1033,12 @@ int main(void)
     test_automatic_records();
     test_automatic_wraparound();
     test_legacy_experimental_records();
-    test_delete_automatic_recovery();
-    test_delete_automatic_wrapped_and_empty();
-    puts("Movement storage settings, import, clear, recovery, wraparound, record sources and automatic deletion: PASS");
+    test_legacy_delete_recovery();
+    test_clear_heart_recovery();
+    test_clear_heart_wrapped_and_empty();
+    test_motion_flag_recovery();
+    test_save_movement_recovery();
+    test_edit_and_delete_record();
+    test_delete_record_in_full_ring();
+    puts("Movement storage, heart-only clear, recovery, editing and wraparound: PASS");
 }

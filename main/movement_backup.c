@@ -4,8 +4,9 @@
 #include <string.h>
 
 static const uint8_t magic[] = {'P', 'A', 'S', 'S', 'T', 'D'};
-enum { TIMESTAMP_VERSION = 1, AUTOMATIC_VERSION = 2 };
+enum { TIMESTAMP_VERSION = 1, AUTOMATIC_VERSION = 2, MOTION_VERSION = 3, REVIEWED_VERSION = 4, DETAIL_ONLY_VERSION = 5 };
 #define AUTOMATIC_FIELD UINT32_C(0xffffff00)
+#define DETAIL_ONLY_FIELD UINT32_C(0xfffffe00)
 
 static uint32_t read_u32(const uint8_t *in)
 {
@@ -57,7 +58,15 @@ bool movement_backup_write(const movement_log_t *log, uint8_t *data, size_t size
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, log->count - 1 - i);
         if (record.automatic_bpm) {
-            write_u32(write, AUTOMATIC_FIELD | record.automatic_bpm);
+            uint32_t tag = record.detail_only ? DETAIL_ONLY_FIELD : AUTOMATIC_FIELD;
+            write_u32(write, tag | (uint8_t)movement_record_automatic_data(record));
+            if (record.detail_only) {
+                data[6] = DETAIL_ONLY_VERSION;
+            } else if (record.movement_saved && data[6] < REVIEWED_VERSION) {
+                data[6] = REVIEWED_VERSION;
+            } else if (record.suspected_movement && data[6] < MOTION_VERSION) {
+                data[6] = MOTION_VERSION;
+            }
             write += 4;
         }
         write_u32(write, record.stamp);
@@ -67,15 +76,16 @@ bool movement_backup_write(const movement_log_t *log, uint8_t *data, size_t size
     return true;
 }
 
-bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, uint8_t *automatic_bpm,
+bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, uint16_t *automatic_data,
                           unsigned capacity, unsigned *count)
 {
     if (size < MOVEMENT_BACKUP_HEADER_SIZE || size > MOVEMENT_BACKUP_MAX_SIZE ||
         memcmp(data, magic, sizeof(magic)) || data[7] ||
-        (data[6] != TIMESTAMP_VERSION && data[6] != AUTOMATIC_VERSION)) {
+        data[6] < TIMESTAMP_VERSION || data[6] > DETAIL_ONLY_VERSION) {
         return false;
     }
-    bool tagged = data[6] == AUTOMATIC_VERSION;
+    const uint8_t version = data[6];
+    bool tagged = version != TIMESTAMP_VERSION;
     uint32_t entries = read_u32(data + 8);
     size_t payload_size = size - MOVEMENT_BACKUP_HEADER_SIZE;
     if (entries > MOVEMENT_CAPACITY || entries > capacity ||
@@ -93,22 +103,30 @@ bool movement_backup_read(const uint8_t *data, size_t size, uint32_t *stamps, ui
         if (payload_size - offset < 4) {
             return false;
         }
-        movement_record_t record = {.stamp = read_u32(payload + offset)};
+        uint32_t stamp = read_u32(payload + offset);
+        uint16_t automatic = 0;
         offset += 4;
-        if (tagged && (record.stamp & AUTOMATIC_FIELD) == AUTOMATIC_FIELD) {
-            if (!automatic_bpm || (uint8_t)record.stamp == 0 || payload_size - offset < 4) {
+        uint32_t tag = stamp & AUTOMATIC_FIELD;
+        bool detail_only = version >= DETAIL_ONLY_VERSION && tag == DETAIL_ONLY_FIELD;
+        if (tagged && (tag == AUTOMATIC_FIELD || detail_only)) {
+            automatic = (uint8_t)stamp;
+            if (!automatic_data || !automatic || payload_size - offset < 4) {
                 return false;
             }
-            record.automatic_bpm = (uint8_t)record.stamp;
-            record.stamp = read_u32(payload + offset);
+            if (detail_only) {
+                automatic |= MOVEMENT_RECORD_DETAIL_ONLY;
+            }
+            stamp = read_u32(payload + offset);
             offset += 4;
         }
-        if (!movement_record_valid(record)) {
+        movement_record_t record = movement_record_from_data(stamp, automatic);
+        if (!movement_record_valid(record) || (record.suspected_movement && version < MOTION_VERSION) ||
+            (record.movement_saved && version < REVIEWED_VERSION)) {
             return false;
         }
-        stamps[i] = record.stamp;
-        if (automatic_bpm) {
-            automatic_bpm[i] = record.automatic_bpm;
+        stamps[i] = stamp;
+        if (automatic_data) {
+            automatic_data[i] = automatic;
         }
     }
     if (offset != payload_size) {
@@ -139,9 +157,13 @@ static unsigned key_lower_bound(const uint64_t *sorted, unsigned count, uint64_t
     return first;
 }
 
-static uint64_t match_key(uint32_t stamp, uint8_t automatic_bpm)
+static uint64_t match_key(uint32_t stamp, uint16_t automatic_data)
 {
-    return (uint64_t)stamp << 8 | automatic_bpm;
+    // Reimporting an earlier backup must preserve the local review decision.
+    movement_record_t record = movement_record_from_data(stamp, automatic_data);
+    record.movement_saved = false;
+    record.detail_only = false;
+    return (uint64_t)stamp << 8 | movement_record_automatic_data(record);
 }
 
 movement_backup_merge_t movement_backup_missing(const movement_log_t *log, movement_backup_batch_t *batch)
@@ -149,7 +171,7 @@ movement_backup_merge_t movement_backup_missing(const movement_log_t *log, movem
     unsigned count = batch->count;
     batch->count = 0;
     uint32_t *stamps = batch->stamps;
-    uint8_t *bpm = batch->automatic_bpm;
+    uint16_t *automatic = batch->automatic_data;
     if (!count || !log->count) {
         if (count > MOVEMENT_CAPACITY) {
             return MOVEMENT_BACKUP_MERGE_FULL;
@@ -167,14 +189,14 @@ movement_backup_merge_t movement_backup_missing(const movement_log_t *log, movem
     }
     for (unsigned i = 0; i < log->count; ++i) {
         movement_record_t record = movement_log_newest(log, i);
-        sorted[i] = match_key(record.stamp, record.automatic_bpm);
+        sorted[i] = match_key(record.stamp, movement_record_automatic_data(record));
     }
     qsort(sorted, log->count, sizeof(*sorted), compare_keys);
 
     unsigned added = 0;
     for (unsigned i = 0; i < count; ++i) {
         uint32_t stamp = stamps[i];
-        uint64_t key = match_key(stamp, bpm ? bpm[i] : 0);
+        uint64_t key = match_key(stamp, automatic ? automatic[i] : 0);
         unsigned first = key_lower_bound(sorted, log->count, key);
         if (first < log->count) {
             unsigned next = first + matched[first];
@@ -184,8 +206,8 @@ movement_backup_merge_t movement_backup_missing(const movement_log_t *log, movem
             }
         }
         stamps[added] = stamp;
-        if (bpm) {
-            bpm[added] = bpm[i];
+        if (automatic) {
+            automatic[added] = automatic[i];
         }
         ++added;
     }

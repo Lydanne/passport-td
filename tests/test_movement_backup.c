@@ -7,7 +7,7 @@
 
 static movement_log_t log;
 static uint32_t roundtrip[MOVEMENT_CAPACITY];
-static uint8_t automatic_bpm[MOVEMENT_CAPACITY];
+static uint16_t automatic_bpm[MOVEMENT_CAPACITY];
 static uint8_t data[MOVEMENT_BACKUP_MAX_SIZE];
 
 static movement_backup_merge_t missing_manual(uint32_t *stamps, unsigned count, unsigned *missing)
@@ -62,7 +62,7 @@ static void rejects_invalid_backups(void)
     assert(!movement_backup_read(data, size - 1, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
     assert(!movement_backup_read(data, size + 1, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
     assert(!movement_backup_read(data, size, roundtrip, NULL, 1, &count));
-    data[6] = 3;
+    data[6] = 6;
     assert(!movement_backup_read(data, size, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
     data[6] = 1;
     data[size - 1] ^= 1;
@@ -134,31 +134,68 @@ static void preserves_sources_and_merges_same_second_entries(void)
     assert(movement_backup_write(&log, data, size) && data[6] == 2);
     unsigned count;
     assert(!movement_backup_read(data, size, roundtrip, NULL, MOVEMENT_CAPACITY, &count));
-    uint8_t *buffer = malloc(size + 4);
+    uint8_t *buffer = malloc(size + 4 * sizeof(uint16_t));
     assert(buffer);
     memcpy(buffer, data, size);
-    movement_backup_batch_t batch = {.stamps = (uint32_t *)buffer, .automatic_bpm = buffer + size};
-    assert(movement_backup_read(buffer, size, batch.stamps, batch.automatic_bpm, 4, &batch.count));
+    movement_backup_batch_t batch = {.stamps = (uint32_t *)buffer, .automatic_data = (uint16_t *)(buffer + size)};
+    assert(movement_backup_read(buffer, size, batch.stamps, batch.automatic_data, 4, &batch.count));
     const uint32_t stamps[] = {40, 40, 40, 41};
-    const uint8_t rates[] = {0, 145, 149, 0};
+    const uint16_t rates[] = {0, 145, 149, 0};
     assert(batch.count == 4 && !memcmp(batch.stamps, stamps, sizeof(stamps)));
-    assert(!memcmp(batch.automatic_bpm, rates, sizeof(rates)));
+    assert(!memcmp(batch.automatic_data, rates, sizeof(rates)));
 
     log = (movement_log_t){0};
     assert(movement_log_append_record(&log, (movement_record_t){.stamp = 40, .automatic_bpm = 145}));
     assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && batch.count == 3);
-    assert(!batch.automatic_bpm[0] && batch.automatic_bpm[1] == 149 && !batch.automatic_bpm[2]);
+    assert(!batch.automatic_data[0] && batch.automatic_data[1] == 149 && !batch.automatic_data[2]);
     for (unsigned i = 0; i < batch.count; ++i) {
-        movement_record_t record = {.stamp = batch.stamps[i], .automatic_bpm = batch.automatic_bpm[i]};
+        movement_record_t record = movement_record_from_data(batch.stamps[i], batch.automatic_data[i]);
         assert(movement_log_append_record(&log, record));
     }
-    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_bpm, 4, &batch.count));
+    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_data, 4, &batch.count));
     assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && batch.count == 0);
     free(buffer);
 
-    log.automatic_bpm[movement_slot(1)] = 80;
+    log.automatic_data[movement_slot(1)] = UINT8_MAX;
     assert(movement_backup_write(&log, data, size));
     assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &count));
+}
+
+static void preserves_motion_candidates(void)
+{
+    log = (movement_log_t){0};
+    const movement_record_t marked = {.stamp = 22, .automatic_bpm = 190, .suspected_movement = true};
+    assert(movement_log_append(&log, 22));
+    assert(movement_log_append_record(&log, (movement_record_t){.stamp = 22, .automatic_bpm = 190}));
+    assert(movement_log_append_record(&log, marked));
+    size_t size = movement_backup_size(&log);
+    assert(movement_backup_write(&log, data, size) && data[6] == 3);
+    movement_backup_batch_t batch = {.stamps = roundtrip, .automatic_data = automatic_bpm};
+    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_data, MOVEMENT_CAPACITY, &batch.count));
+    assert(batch.count == 3 && batch.automatic_data[0] == 0 && batch.automatic_data[1] == 190);
+    movement_record_t decoded = movement_record_from_data(batch.stamps[2], batch.automatic_data[2]);
+    assert(decoded.stamp == 22 && decoded.automatic_bpm == 190 && decoded.suspected_movement);
+    assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && !batch.count);
+    data[6] = 2;
+    assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &batch.count));
+
+    movement_record_t saved = marked;
+    saved.movement_saved = true;
+    log.automatic_data[movement_slot(log.last_sequence)] = movement_record_automatic_data(saved);
+    data[6] = 3;
+    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_data, MOVEMENT_CAPACITY, &batch.count));
+    assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && !batch.count);
+
+    assert(movement_log_append_record(&log, marked));
+    size = movement_backup_size(&log);
+    assert(movement_backup_write(&log, data, size) && data[6] == 4);
+    assert(movement_backup_read(data, size, batch.stamps, batch.automatic_data, MOVEMENT_CAPACITY, &batch.count));
+    assert(batch.count == 4);
+    decoded = movement_record_from_data(batch.stamps[2], batch.automatic_data[2]);
+    assert(decoded.automatic_bpm == 190 && decoded.suspected_movement && decoded.movement_saved);
+    assert(movement_record_pending(movement_record_from_data(batch.stamps[3], batch.automatic_data[3])));
+    data[6] = 3;
+    assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &batch.count));
 }
 
 static void handles_maximum_mixed_backup(void)
@@ -174,6 +211,40 @@ static void handles_maximum_mixed_backup(void)
     assert(count == MOVEMENT_CAPACITY && automatic_bpm[count - 1] == 145 && roundtrip[count - 1] == count - 1);
 }
 
+static void preserves_cleared_monitor_entries_in_details(void)
+{
+    log = (movement_log_t){0};
+    const movement_record_t entries[] = {
+        {.stamp = 18, .automatic_bpm = 145, .detail_only = true},
+        {.stamp = 20, .automatic_bpm = 148, .suspected_movement = true, .movement_saved = true, .detail_only = true},
+        {.stamp = 22, .automatic_bpm = 152, .suspected_movement = true, .movement_saved = true},
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(movement_log_append_record(&log, entries[i]));
+    }
+    size_t size = movement_backup_size(&log);
+    assert(movement_backup_write(&log, data, size) && data[6] == 5);
+    uint32_t in_place[MOVEMENT_BACKUP_HEADER_SIZE / 4 + 2 * 3];
+    assert(size == sizeof(in_place));
+    memcpy(in_place, data, size);
+    movement_backup_batch_t batch = {.stamps = in_place, .automatic_data = automatic_bpm};
+    assert(movement_backup_read((const uint8_t *)in_place, size, batch.stamps, batch.automatic_data, 3, &batch.count));
+    assert(batch.count == 3);
+    log = (movement_log_t){0};
+    for (unsigned i = 0; i < batch.count; ++i) {
+        movement_record_t record = movement_record_from_data(batch.stamps[i], batch.automatic_data[i]);
+        assert(record.detail_only == entries[i].detail_only && record.movement_saved == entries[i].movement_saved);
+        assert(movement_log_append_record(&log, record));
+    }
+    unsigned total;
+    movement_heart_history(&log, false, 0, NULL, 0, &total);
+    assert(total == 1 && movement_day_stats(&log, 0).record_count == 3);
+    automatic_bpm[0] &= ~MOVEMENT_RECORD_DETAIL_ONLY;
+    assert(movement_backup_missing(&log, &batch) == MOVEMENT_BACKUP_MERGE_OK && !batch.count);
+    data[6] = 4;
+    assert(!movement_backup_read(data, size, roundtrip, automatic_bpm, MOVEMENT_CAPACITY, &total));
+}
+
 int main(void)
 {
     preserves_timestamps_and_entry_order();
@@ -181,6 +252,8 @@ int main(void)
     merges_by_timestamp_occurrence();
     handles_empty_and_wrapped_full_logs();
     preserves_sources_and_merges_same_second_entries();
+    preserves_motion_candidates();
+    preserves_cleared_monitor_entries_in_details();
     handles_maximum_mixed_backup();
-    puts("Movement backup legacy format, automatic fields and idempotent merge: PASS");
+    puts("Movement backup compatibility, detail-only records and idempotent merge: PASS");
 }

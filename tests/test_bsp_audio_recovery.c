@@ -25,6 +25,7 @@ static int fail_codec_delete;
 static bool tx_data_enabled, rx_data_enabled;
 static unsigned codec_creations, codec_starts, ctrl_creations, ctrl_deletions;
 static bool read_reg0e_reserved_zero;
+static i2s_event_callbacks_t rx_callbacks;
 
 static int reg_write(const audio_codec_ctrl_if_t *ctrl, int reg, int reg_len,
                      void *value, int size) {
@@ -87,6 +88,13 @@ esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx,
 }
 esp_err_t i2s_channel_init_std_mode(i2s_chan_handle_t channel, const i2s_std_config_t *cfg) {
     channel->hz = cfg->clk_cfg.sample_rate_hz;
+    return ESP_OK;
+}
+esp_err_t i2s_channel_register_event_callback(i2s_chan_handle_t channel,
+                                             const i2s_event_callbacks_t *callbacks, void *context) {
+    (void)context;
+    assert(channel == &rx_channel && !channel->running);
+    rx_callbacks = *callbacks;
     return ESP_OK;
 }
 esp_err_t i2s_channel_enable(i2s_chan_handle_t channel) {
@@ -277,6 +285,10 @@ int main(void) {
     bsp_audio_set_volume(43);
     assert(bsp_audio_set_format(16000, 16, 1) == ESP_OK);
     assert_active();
+    uint32_t overruns = bsp_audio_rx_overruns();
+    assert(rx_callbacks.on_recv_q_ovf);
+    assert(!rx_callbacks.on_recv_q_ovf(&rx_channel, NULL, NULL));
+    assert(bsp_audio_rx_overruns() == overruns + 1);
     unsigned created = codec_creations;
     assert(bsp_audio_set_format(16000, 16, 1) == ESP_OK);
     assert(codec_creations == created); // Same-format reuse remains cheap.

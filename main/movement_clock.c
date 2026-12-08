@@ -45,10 +45,14 @@ void movement_clock_arrow(movement_clock_editor_t *editor, bool up, bool held)
         enum { field_count = MOVEMENT_CONFIRM_TIME + 1 };
         unsigned step = up ? field_count - 1 : 1;
         editor->field = (editor->field + step) % field_count;
+        if (!editor->show_seconds && editor->field == MOVEMENT_SECONDS) {
+            editor->field = up ? MOVEMENT_MINUTES : MOVEMENT_CONFIRM_TIME;
+        }
         return;
     }
 
-    bool fast = held && (editor->field == MOVEMENT_YEAR || editor->field == MOVEMENT_MINUTES);
+    bool fast = held && (editor->field == MOVEMENT_YEAR || editor->field == MOVEMENT_MINUTES ||
+                         editor->field == MOVEMENT_SECONDS);
     int step = fast ? 5 : 1;
     movement_date_adjust(&editor->date, editor->field, up ? step : -step);
 }

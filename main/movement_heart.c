@@ -1,8 +1,56 @@
 #include "movement_heart.h"
 
 #include <math.h>
-#include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
+
+#define SECOND_US INT64_C(1000000)
+#define MINUTE_US (60 * SECOND_US)
+
+void movement_heart_session_begin(movement_heart_session_t *session, int64_t now_us)
+{
+    *session = (movement_heart_session_t){
+        .end_us = now_us + MOVEMENT_HEART_SESSION_MINUTES * MINUTE_US,
+        .next_record_us = now_us,
+    };
+}
+
+bool movement_heart_session_pause(movement_heart_session_t *session, int64_t now_us)
+{
+    if (now_us >= session->end_us) {
+        return false;
+    }
+    session->paused_us = session->end_us - now_us;
+    session->end_us = 0;
+    return true;
+}
+
+void movement_heart_session_resume(movement_heart_session_t *session, int64_t now_us)
+{
+    if (session->paused_us) {
+        session->end_us = now_us + session->paused_us;
+        session->paused_us = 0;
+    }
+}
+
+unsigned movement_heart_session_seconds_left(const movement_heart_session_t *session, int64_t now_us)
+{
+    int64_t left_us = session->paused_us ? session->paused_us : session->end_us - now_us;
+    return left_us > 0 ? (unsigned)((left_us + SECOND_US - 1) / SECOND_US) : 0;
+}
+
+bool movement_heart_session_record_estimate(movement_heart_session_t *session, int64_t at_us,
+                                           bool suspected_movement)
+{
+    if (at_us >= session->end_us) {
+        return false;
+    }
+    if (at_us < session->next_record_us) {
+        return suspected_movement;
+    }
+    session->next_record_us = at_us + SECOND_US * MOVEMENT_HEART_RECORD_INTERVAL_SECONDS;
+    return true;
+}
 
 enum {
     DECIMATE = 4,
@@ -12,6 +60,14 @@ enum {
     MAX_LAG = FRAMES_PER_MINUTE / MOVEMENT_HEART_MIN_BPM + 1,
     SLOW_LAG = 120, // Compare against slower periods down to 50 BPM.
     MAX_RATE_DELTA_BPM = 4,
+    MIN_MEASURED_INTERVALS = 3,
+    MIN_INTERVALS_FOR_HARMONIC = 5,
+    BEAT_PEAK_SLOTS = MOVEMENT_HEART_WINDOW / MIN_LAG + 3,
+    MOTION_WARMUP_FRAMES = 2 * MOVEMENT_HEART_ENVELOPE_HZ,
+    MOTION_MIN_FRAMES = 18,
+    MOTION_MAX_FRAMES = 120,
+    MOTION_RECOVERY_FRAMES = 12,
+    WAVEFORM_FRAMES = MOVEMENT_HEART_ENVELOPE_HZ / MOVEMENT_HEART_WAVEFORM_HZ,
 };
 
 typedef struct {
@@ -49,13 +105,28 @@ static float correlation(const int16_t envelope[], unsigned lag, int32_t total_e
     return energy > 0 ? cross / energy : 0;
 }
 
-static bool has_heart_sound_pair(const float envelope[], unsigned period)
+static float peak_offset(float left, float center, float right)
 {
-    // Fold whole cycles together so a repeated S1/S2-like pattern survives.
+    float curvature = 2 * center - left - right;
+    return curvature > 0 ? 0.5f * (right - left) / curvature : 0;
+}
+
+typedef struct {
+    float primary_phase, second_offset;
+} heart_sound_shape_t;
+
+static heart_sound_shape_t find_heart_sound_shape(const float envelope[], float lag)
+{
+    // Align the cycles at the interpolated period. Rounding it before folding
+    // can smear the weaker second sound by several frames across the window.
     float cycle[MAX_LAG] = {0};
-    for (unsigned i = 0; i + period <= MOVEMENT_HEART_WINDOW; i += period) {
+    unsigned period = (unsigned)(lag + 0.5f);
+    float step = lag / period;
+    for (float start = 0; start + lag <= MOVEMENT_HEART_WINDOW - 1; start += lag) {
         for (unsigned phase = 0; phase < period; ++phase) {
-            cycle[phase] += envelope[i + phase];
+            float at = start + phase * step;
+            unsigned frame = (unsigned)at;
+            cycle[phase] += envelope[frame] + (at - frame) * (envelope[frame + 1] - envelope[frame]);
         }
     }
     unsigned primary = 0;
@@ -67,6 +138,7 @@ static bool has_heart_sound_pair(const float envelope[], unsigned period)
         }
     }
     mean /= period;
+    heart_sound_shape_t shape = {.primary_phase = primary * step};
     float prominence = cycle[primary] - mean;
     unsigned separation = period / 5;
     float trough = cycle[primary];
@@ -82,29 +154,157 @@ static bool has_heart_sound_pair(const float envelope[], unsigned period)
         }
         for (unsigned after = offset + 1; after < period; ++after) {
             if (level - cycle[(primary + after) % period] >= 0.18f * prominence) {
-                return true;
+                shape.second_offset = offset * step;
+                return shape;
             }
         }
     }
-    return false;
+    return shape;
 }
 
-static int estimate_window(const movement_heart_detector_t *detector)
+static float find_beat_peak(const float envelope[], float expected, float radius, float threshold)
 {
+    int start = (int)fmaxf(1, ceilf(expected - radius));
+    int end = (int)fminf(MOVEMENT_HEART_WINDOW - 2, floorf(expected + radius));
+    int best = 0;
+    for (int i = start; i <= end; ++i) {
+        float level = envelope[i];
+        if (level >= threshold && (!best || level > envelope[best]) &&
+            level > envelope[i - 1] && level >= envelope[i + 1]) {
+            best = i;
+        }
+    }
+    if (!best) {
+        return -1;
+    }
+    return best + peak_offset(envelope[best - 1], envelope[best], envelope[best + 1]);
+}
+
+static bool has_distinct_heart_sounds(const movement_heart_detector_t *detector, heart_sound_shape_t shape,
+                                     float lag, float threshold)
+{
+    unsigned pairs[2] = {0}, primary_shape_sum[2] = {0}, distinct[2] = {0};
+    unsigned cycle = 0;
     const float *envelope = detector->envelope;
-    float mean = 0, peak = 0, energy = 0;
+    for (float expected = shape.primary_phase - lag; expected < MOVEMENT_HEART_WINDOW; expected += lag, ++cycle) {
+        float primary = find_beat_peak(envelope, expected, 0.17f * lag, threshold);
+        if (primary < 0) {
+            continue;
+        }
+        float second = find_beat_peak(envelope, primary + shape.second_offset, 0.13f * lag, 0.45f * threshold);
+        if (second < 0) {
+            continue;
+        }
+        int first_shape = detector->band_shape[(unsigned)(primary + 0.5f)];
+        int second_shape = detector->band_shape[(unsigned)(second + 0.5f)];
+        int difference = first_shape - second_shape;
+        unsigned parity = cycle % 2;
+        ++pairs[parity];
+        primary_shape_sum[parity] += first_shape;
+        // A delayed copy preserves its spectral shape even if it is quieter.
+        if (7 * abs(difference) > (first_shape > second_shape ? first_shape : second_shape)) {
+            ++distinct[difference > 0];
+        }
+    }
+    unsigned consistent = distinct[0] > distinct[1] ? distinct[0] : distinct[1];
+    if (!pairs[0] || !pairs[1] || consistent < 4 || 4 * consistent < 3 * (pairs[0] + pairs[1])) {
+        return false;
+    }
+    // The primary sound must have a similar spectrum in both the strong and weak cycles.
+    int a = (int)(primary_shape_sum[0] * pairs[1]);
+    int b = (int)(primary_shape_sum[1] * pairs[0]);
+    return 5 * abs(a - b) <= (a > b ? a : b);
+}
+
+typedef struct {
+    float period, latest_interval_end;
+    unsigned measured, inferred;
+} beat_intervals_t;
+
+static beat_intervals_t measure_beat_intervals(const float envelope[], float lag, float peak_phase, float threshold)
+{
+    beat_intervals_t result = {.latest_interval_end = -1};
+    // Follow the same heart sound in each cycle, so the other sound does not count twice.
+    float peaks[BEAT_PEAK_SLOTS];
+    unsigned count = 0;
+    float radius = 0.17f * lag;
+    for (float expected = peak_phase - lag; expected < MOVEMENT_HEART_WINDOW + radius; expected += lag) {
+        peaks[count++] = find_beat_peak(envelope, expected, radius, threshold);
+    }
+
+    float sum = 0, minimum = MOVEMENT_HEART_WINDOW, maximum = 0;
+    for (unsigned i = 1; i < count; ++i) {
+        float interval = peaks[i] - peaks[i - 1];
+        if (peaks[i - 1] >= 0 && peaks[i] >= 0 && fabsf(interval - lag) <= 0.20f * lag) {
+            sum += interval;
+            minimum = fminf(minimum, interval);
+            maximum = fmaxf(maximum, interval);
+            result.latest_interval_end = peaks[i];
+            ++result.measured;
+        }
+    }
+    if (result.measured < MIN_MEASURED_INTERVALS) {
+        return result;
+    }
+    unsigned cycles = result.measured;
+    if (cycles >= 5) {
+        sum -= minimum + maximum;
+        cycles -= 2;
+    }
+    float period = sum / cycles;
+
+    // A single empty cycle is plausible only with measured, matching intervals on both sides.
+    for (unsigned i = 2; i + 2 < count; ++i) {
+        if (peaks[i] >= 0 || peaks[i - 2] < 0 || peaks[i - 1] < 0 || peaks[i + 1] < 0 || peaks[i + 2] < 0) {
+            continue;
+        }
+        float before = peaks[i - 1] - peaks[i - 2];
+        float after = peaks[i + 2] - peaks[i + 1];
+        float gap = peaks[i + 1] - peaks[i - 1];
+        if (fabsf(before - period) <= 0.15f * period && fabsf(after - period) <= 0.15f * period &&
+            fabsf(gap - 2 * period) <= 0.20f * period) {
+            sum += gap;
+            cycles += 2;
+            ++result.inferred;
+        }
+    }
+    result.period = sum / cycles;
+    return result;
+}
+
+static movement_heart_candidate_t estimate_window(const movement_heart_detector_t *detector, unsigned *inferred_beats)
+{
+    const movement_heart_candidate_t rejected = {0};
+    const float *envelope = detector->envelope;
+    float sum = 0, first_half_sum = 0, peak = 0, recent_peak = 0, energy = 0;
     for (unsigned i = 0; i < MOVEMENT_HEART_WINDOW; ++i) {
         float level = envelope[i];
-        mean += level;
+        sum += level;
+        if (i + 1 == MOVEMENT_HEART_WINDOW / 2) {
+            first_half_sum = sum;
+        }
         peak = fmaxf(peak, level);
+        if (i >= MOVEMENT_HEART_WINDOW - MOVEMENT_HEART_ENVELOPE_HZ) {
+            recent_peak = fmaxf(recent_peak, level);
+        }
         energy += level * level;
     }
-    mean /= MOVEMENT_HEART_WINDOW;
+    float mean = sum / MOVEMENT_HEART_WINDOW;
     energy /= MOVEMENT_HEART_WINDOW;
+    // A quiet but measurable input can still have a clear rhythm. Check for
+    // silence separately because filter tails can keep the overlap active.
+    if (!detector->diagnostics.input_peak || !detector->diagnostics.band_mean) {
+        return rejected;
+    }
+    unsigned clipped = 0;
+    for (unsigned i = 0; i < MOVEMENT_HEART_WINDOW_TRACKS; ++i) {
+        clipped += detector->clipped_by_interval[i];
+    }
     // Reject nearly flat envelopes, clipping and isolated handling transients.
-    if (mean < 1.5f || peak > 14 * mean || energy < 1.04f * mean * mean ||
-        detector->clipped >= FRAME_SAMPLES) {
-        return 0;
+    float peak_threshold = fmaxf(1.15f * mean, 0.18f * peak);
+    if (mean < 0.5f || peak > 14 * mean || recent_peak < peak_threshold ||
+        energy < 1.04f * mean * mean || clipped >= FRAME_SAMPLES) {
+        return rejected;
     }
 
     // Bound samples to +/-1024 so every 400-frame sum fits in int32_t.
@@ -122,7 +322,7 @@ static int estimate_window(const movement_heart_detector_t *detector)
         scores[lag] = correlation(centered, lag, total_energy);
     }
     unsigned best = 0;
-    float strength = 0.35f;
+    float strength = 0.15f;
     for (unsigned lag = MIN_LAG; lag <= MAX_LAG; ++lag) {
         float score = scores[lag];
         if (score > strength && score > scores[lag - 1] && score >= scores[lag + 1]) {
@@ -131,62 +331,116 @@ static int estimate_window(const movement_heart_detector_t *detector)
         }
     }
     if (!best) {
-        return 0;
+        return rejected;
     }
+    float doubled_score = 0, rival_score = 0;
     for (unsigned lag = MIN_LAG; lag <= SLOW_LAG; ++lag) {
         float score = scores[lag];
         unsigned nearest_multiple = (lag + best / 2) / best;
         int difference = (int)lag - (int)(nearest_multiple * best);
-        if (difference >= -3 && difference <= 3) {
-            // A much stronger longer cycle suggests alternating beats or double counting.
-            if (nearest_multiple > 1 && score > strength + 0.12f) {
-                return 0;
+        if (difference < -3 || difference > 3) {
+            if (score > scores[lag - 1] && score >= scores[lag + 1]) {
+                rival_score = fmaxf(rival_score, score);
             }
-        } else if (score >= strength - 0.06f && score > scores[lag - 1] && score >= scores[lag + 1]) {
-            return 0;
+        } else if (nearest_multiple == 2) {
+            doubled_score = fmaxf(doubled_score, score);
+        } else if (nearest_multiple > 2 && score > strength + 0.12f) {
+            return rejected;
         }
     }
+    bool doubled_is_stronger = doubled_score > strength + 0.12f;
+    if (rival_score >= strength - 0.06f &&
+        (!doubled_is_stronger || rival_score >= doubled_score - 0.14f)) {
+        return rejected;
+    }
     // Interpolate around the maximum to avoid quantizing BPM to whole frames.
-    float left = scores[best - 1], right = scores[best + 1];
-    float offset = 0.5f * (left - right) / (left - 2 * strength + right);
-    int bpm = (int)(FRAMES_PER_MINUTE / (best + offset) + 0.5f);
+    float lag = best + peak_offset(scores[best - 1], strength, scores[best + 1]);
+    int bpm = (int)(FRAMES_PER_MINUTE / lag + 0.5f);
     if (bpm < MOVEMENT_HEART_MIN_BPM || bpm > MOVEMENT_HEART_MAX_BPM) {
-        return 0;
+        return rejected;
     }
-    if (has_heart_sound_pair(envelope, best)) {
-        return bpm;
-    }
+
+    heart_sound_shape_t shape = find_heart_sound_shape(envelope, lag);
+    bool paired = shape.second_offset > 0;
     // A strong period with an obscured second sound can support a rate, but
     // only windows showing the sound pair count toward shape confirmation.
-    return strength >= 0.50f ? -bpm : 0;
+    if (!paired && strength < 0.50f) {
+        return rejected;
+    }
+    beat_intervals_t intervals = measure_beat_intervals(envelope, lag, shape.primary_phase, peak_threshold);
+    // Require a recent measured interval. A lone new peak can still line up with old audio after a gap.
+    if (intervals.latest_interval_end < MOVEMENT_HEART_WINDOW - 2.2f * lag) {
+        return rejected;
+    }
+    // Alternating strong and weak beats can correlate more at twice the period.
+    // Accept the shorter period only when repeated pairs contain distinct sounds.
+    if ((strength < 0.35f || doubled_is_stronger) &&
+        (!paired || doubled_score < 0.55f || intervals.measured < MIN_INTERVALS_FOR_HARMONIC ||
+         !has_distinct_heart_sounds(detector, shape, lag, peak_threshold))) {
+        return rejected;
+    }
+    if (intervals.period > 0) {
+        int measured_bpm = (int)(FRAMES_PER_MINUTE / intervals.period + 0.5f);
+        if (measured_bpm >= MOVEMENT_HEART_MIN_BPM && measured_bpm <= MOVEMENT_HEART_MAX_BPM) {
+            bpm = measured_bpm;
+            *inferred_beats = intervals.inferred;
+        }
+    }
+    // A window spanning initial silence can correlate well on just its last few beats.
+    bool active_throughout = fminf(first_half_sum, sum - first_half_sum) >= 0.25f * sum;
+    return (movement_heart_candidate_t){
+        .bpm = (uint8_t)bpm,
+        .paired = paired,
+        .clear_pair = paired && active_throughout && strength >= 0.80f,
+    };
 }
 
-static int confirm_rate(movement_heart_detector_t *detector, int candidate)
+static int confirm_rate(movement_heart_detector_t *detector, movement_heart_candidate_t candidate)
 {
-    detector->rates[detector->next_rate] = candidate;
-    detector->next_rate = (detector->next_rate + 1) % MOVEMENT_HEART_RECENT_WINDOWS;
-    int bpm = abs(candidate);
+    const unsigned window_count = sizeof(detector->candidates) / sizeof(detector->candidates[0]);
+    unsigned slot = detector->next_candidate;
+    unsigned track = slot % MOVEMENT_HEART_WINDOW_TRACKS;
+    unsigned previous_slot = (slot + window_count - MOVEMENT_HEART_WINDOW_TRACKS) % window_count;
+    movement_heart_candidate_t previous = detector->candidates[previous_slot];
+    if (!previous.bpm) {
+        // Reuse independent evidence across one unconfirmed window. Signal loss clears the entire history.
+        previous_slot = (previous_slot + window_count - MOVEMENT_HEART_WINDOW_TRACKS) % window_count;
+        previous = detector->candidates[previous_slot];
+    }
+    detector->candidates[slot] = candidate;
+    detector->next_candidate = (slot + 1) % window_count;
+    int bpm = candidate.bpm;
     detector->diagnostics.candidate_bpm = (uint8_t)bpm;
     detector->diagnostics.agreeing_windows = 0;
     detector->diagnostics.paired_windows = 0;
-    if (!candidate) {
+    if (!bpm) {
+        // Allow a full window's duration without a usable rate before discarding old evidence.
+        if (++detector->missed_candidates == MOVEMENT_HEART_WINDOW_TRACKS) {
+            memset(detector->candidates, 0, sizeof(detector->candidates));
+        }
         return 0;
     }
-    int sum = 0, agreeing = 0, paired = 0;
-    for (unsigned i = 0; i < MOVEMENT_HEART_RECENT_WINDOWS; ++i) {
-        int rate = detector->rates[i];
-        if (abs(abs(rate) - bpm) <= MAX_RATE_DELTA_BPM) {
-            sum += abs(rate);
+    detector->missed_candidates = 0;
+    int agreeing = 0, paired = 0;
+    // Confirm with non-overlapping windows from the same track.
+    for (unsigned i = track; i < window_count; i += MOVEMENT_HEART_WINDOW_TRACKS) {
+        movement_heart_candidate_t observation = detector->candidates[i];
+        if (abs(observation.bpm - bpm) <= MAX_RATE_DELTA_BPM) {
             ++agreeing;
-            paired += rate > 0;
+            paired += observation.paired;
         }
     }
     detector->diagnostics.agreeing_windows = (uint8_t)agreeing;
     detector->diagnostics.paired_windows = (uint8_t)paired;
-    if (agreeing < MOVEMENT_HEART_REQUIRED_WINDOWS || paired < MOVEMENT_HEART_REQUIRED_PAIRS) {
+    // Shorten acquisition only when independent windows both show
+    // a clear pair and agree on the rate.
+    bool repeated_clear_pair = candidate.clear_pair && previous.clear_pair &&
+                               abs(previous.bpm - bpm) <= MAX_RATE_DELTA_BPM;
+    int required = repeated_clear_pair ? MOVEMENT_HEART_REQUIRED_CLEAR_WINDOWS : MOVEMENT_HEART_REQUIRED_WINDOWS;
+    if (agreeing < required || paired < MOVEMENT_HEART_REQUIRED_PAIRS) {
         return 0;
     }
-    return (sum + agreeing / 2) / agreeing;
+    return bpm;
 }
 
 static void update_meter(movement_heart_detector_t *detector, float frame)
@@ -204,8 +458,88 @@ static void update_meter(movement_heart_detector_t *detector, float frame)
     detector->meter_sum = 0;
 }
 
+static void motion_sample(movement_heart_detector_t *detector, float sample)
+{
+    // Take this path before the heart-sound bandpass. At 4 kHz the two
+    // one-pole stages reject drift below about 2.5 Hz and roll off above 22 Hz.
+    detector->motion.dc += 0.0039f * (sample - detector->motion.dc);
+    float input = sample - detector->motion.dc;
+    detector->motion.lowpass += 0.034f * (input - detector->motion.lowpass);
+    detector->motion.low_sum += fabsf(detector->motion.lowpass);
+    detector->motion.residual_sum += fabsf(input - detector->motion.lowpass);
+}
+
+static void update_motion(movement_heart_detector_t *detector, float level)
+{
+    float residual = detector->motion.residual_sum / (FRAME_SAMPLES / DECIMATE);
+    bool clipped = detector->motion.frame_clipped;
+    detector->motion.low_sum = detector->motion.residual_sum = 0;
+    detector->motion.frame_clipped = false;
+    if (detector->motion.baseline_frames < MOTION_WARMUP_FRAMES) {
+        ++detector->motion.baseline_frames;
+        detector->motion.baseline += 0.02f * (level - detector->motion.baseline);
+        return;
+    }
+
+    // Use a low threshold in quiet rooms and raise it with the measured background.
+    bool loud = level >= fmaxf(18.0f, 3.0f * detector->motion.baseline);
+    bool dominant = loud && level > 1.15f * residual;
+    if (!dominant && !detector->motion.event_frames) {
+        if (!loud) {
+            detector->motion.baseline += 0.02f * (level - detector->motion.baseline);
+        }
+        return;
+    }
+    // Nearby heart sounds can be loud in both bands. Use low-band dominance
+    // at the edges so those beats do not lengthen a short movement candidate.
+    ++detector->motion.event_frames;
+    detector->motion.dominant_frames += dominant;
+    detector->motion.event_clipped |= clipped;
+    detector->motion.quiet_frames = dominant ? 0 : detector->motion.quiet_frames + 1;
+    if (detector->motion.quiet_frames < MOTION_RECOVERY_FRAMES) {
+        return;
+    }
+
+    // A candidate needs a bounded low-frequency burst and a return to baseline.
+    // Clipped or sustained events are consistent with handling artifacts.
+    unsigned duration = detector->motion.event_frames - detector->motion.quiet_frames;
+    detector->suspected_movement |= duration >= MOTION_MIN_FRAMES &&
+        duration <= MOTION_MAX_FRAMES && detector->motion.dominant_frames * 2 >= duration &&
+        !detector->motion.event_clipped;
+    detector->motion.event_frames = detector->motion.dominant_frames = detector->motion.quiet_frames = 0;
+    detector->motion.event_clipped = false;
+}
+
+static void update_waveform(movement_heart_detector_t *detector, float heart, float low)
+{
+    detector->wave_peak.heart_band = (uint16_t)fminf(fmaxf(heart, detector->wave_peak.heart_band), UINT16_MAX);
+    detector->wave_peak.low_band = (uint16_t)fminf(fmaxf(low, detector->wave_peak.low_band), UINT16_MAX);
+    if (++detector->wave_frames == WAVEFORM_FRAMES) {
+        detector->waveform.points[detector->wave_next] = detector->wave_peak;
+        detector->wave_next = (detector->wave_next + 1) % MOVEMENT_HEART_WAVEFORM_POINTS;
+        if (detector->waveform.count < MOVEMENT_HEART_WAVEFORM_POINTS) {
+            ++detector->waveform.count;
+        }
+        detector->wave_frames = 0;
+        detector->wave_peak = (movement_heart_wave_point_t){0};
+    }
+}
+
+void movement_heart_copy_waveform(const movement_heart_detector_t *detector, movement_heart_waveform_t *waveform)
+{
+    unsigned capacity = MOVEMENT_HEART_WAVEFORM_POINTS;
+    unsigned count = detector->waveform.count;
+    unsigned first = (detector->wave_next + capacity - count) % capacity;
+    unsigned before_wrap = capacity - first;
+    unsigned leading = count < before_wrap ? count : before_wrap;
+    memcpy(waveform->points, detector->waveform.points + first, leading * sizeof(waveform->points[0]));
+    memcpy(waveform->points + leading, detector->waveform.points, (count - leading) * sizeof(waveform->points[0]));
+    waveform->count = count;
+}
+
 int movement_heart_push(movement_heart_detector_t *detector, const int16_t *pcm, size_t count)
 {
+    int estimate = 0;
     for (size_t i = 0; i < count; ++i) {
         int sample = pcm[i];
         unsigned magnitude = (unsigned)abs(sample);
@@ -213,38 +547,97 @@ int movement_heart_push(movement_heart_detector_t *detector, const int16_t *pcm,
             detector->meter_peak = magnitude;
         }
         if (magnitude >= 32760) {
-            ++detector->clipped;
+            ++detector->clipped_by_interval[detector->clip_slot];
             ++detector->meter_clipped;
+            detector->motion.frame_clipped = true;
         }
         detector->sample_sum += sample;
         if (++detector->frame_samples % DECIMATE == 0) {
             float filtered = detector->sample_sum / (float)DECIMATE;
+            motion_sample(detector, filtered);
             filtered = filter_sample(&heart_highpass, detector->highpass, filtered);
             filtered = filter_sample(&heart_lowpass, detector->lowpass, filtered);
             filtered = filter_sample(&mains_50, detector->notch_50, filtered);
             filtered = filter_sample(&mains_60, detector->notch_60, filtered);
             detector->frame_energy += fabsf(filtered);
+            detector->frame_difference += fabsf(filtered - detector->previous_band_sample);
+            detector->previous_band_sample = filtered;
             detector->sample_sum = 0;
         }
         if (detector->frame_samples != FRAME_SAMPLES) {
             continue;
         }
         float frame = detector->frame_energy / (FRAME_SAMPLES / DECIMATE);
+        float low = detector->motion.low_sum / (FRAME_SAMPLES / DECIMATE);
+        update_motion(detector, low);
         update_meter(detector, frame);
         // Smooth the rectified envelope over tens of milliseconds before comparing cycles.
         detector->smoothed[0] += 0.42f * (frame - detector->smoothed[0]);
         detector->smoothed[1] += 0.42f * (detector->smoothed[0] - detector->smoothed[1]);
+        float difference = detector->frame_difference / (FRAME_SAMPLES / DECIMATE);
+        detector->smoothed_difference[0] += 0.42f * (difference - detector->smoothed_difference[0]);
+        detector->smoothed_difference[1] += 0.42f * (detector->smoothed_difference[0] - detector->smoothed_difference[1]);
+        // Normalize the first difference by amplitude for a low-cost description of each sound's spectrum.
+        float shape = 1024 * detector->smoothed_difference[1] / fmaxf(detector->smoothed[1], 0.001f);
+        detector->band_shape[detector->frame_index] = (uint8_t)fminf(shape + 0.5f, UINT8_MAX);
+        update_waveform(detector, detector->smoothed[1], low);
         detector->envelope[detector->frame_index++] = detector->smoothed[1];
         detector->frame_samples = 0;
         detector->frame_energy = 0;
+        detector->frame_difference = 0;
+        if (detector->frame_index % MOVEMENT_HEART_ANALYSIS_FRAMES != 0) {
+            continue;
+        }
         if (detector->frame_index == MOVEMENT_HEART_WINDOW) {
-            int bpm = confirm_rate(detector, estimate_window(detector));
-            detector->frame_index = 0;
-            detector->clipped = 0;
+            ++detector->diagnostics.analyzed_windows;
+            unsigned inferred_beats = 0;
+            movement_heart_candidate_t candidate = estimate_window(detector, &inferred_beats);
+            int bpm = confirm_rate(detector, candidate);
+            detector->diagnostics.inferred_beats = (uint8_t)inferred_beats;
+            detector->diagnostics.stable_bpm = (uint8_t)bpm;
+            const unsigned overlap = MOVEMENT_HEART_WINDOW - MOVEMENT_HEART_ANALYSIS_FRAMES;
+            memmove(detector->envelope, detector->envelope + MOVEMENT_HEART_ANALYSIS_FRAMES,
+                    overlap * sizeof(detector->envelope[0]));
+            memmove(detector->band_shape, detector->band_shape + MOVEMENT_HEART_ANALYSIS_FRAMES,
+                    overlap * sizeof(detector->band_shape[0]));
+            detector->frame_index = overlap;
             if (bpm) {
-                return bpm;
+                estimate = bpm;
             }
         }
+        // Reuse the oldest interval only after its last overlapping analysis.
+        detector->clip_slot = (detector->clip_slot + 1) % MOVEMENT_HEART_WINDOW_TRACKS;
+        detector->clipped_by_interval[detector->clip_slot] = 0;
     }
-    return 0;
+    return estimate;
+}
+
+void movement_heart_reset_analysis(movement_heart_detector_t *detector)
+{
+    detector->frame_index = 0;
+    detector->frame_samples = 0;
+    detector->frame_energy = 0;
+    detector->frame_difference = 0;
+    detector->previous_band_sample = 0;
+    memset(detector->smoothed_difference, 0, sizeof(detector->smoothed_difference));
+    detector->sample_sum = 0;
+    memset(detector->clipped_by_interval, 0, sizeof(detector->clipped_by_interval));
+    detector->clip_slot = 0;
+    detector->next_candidate = 0;
+    detector->missed_candidates = 0;
+    memset(detector->candidates, 0, sizeof(detector->candidates));
+    detector->diagnostics.candidate_bpm = 0;
+    detector->diagnostics.inferred_beats = 0;
+    detector->diagnostics.stable_bpm = 0;
+    detector->diagnostics.agreeing_windows = 0;
+    detector->diagnostics.paired_windows = 0;
+    memset(&detector->motion, 0, sizeof(detector->motion));
+    detector->suspected_movement = false;
+}
+
+bool movement_heart_take_suspected_movement(movement_heart_detector_t *detector)
+{
+    bool detected = detector->suspected_movement;
+    detector->suspected_movement = false;
+    return detected;
 }

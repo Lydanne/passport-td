@@ -12,15 +12,20 @@ esp_err_t movement_store_get_settings(movement_settings_t *settings);
 esp_err_t movement_store_set_settings(movement_settings_t settings);
 esp_err_t movement_store_append(movement_log_t *log, uint32_t stamp);
 esp_err_t movement_store_append_record(movement_log_t *log, movement_record_t record);
+// Approve the current movement preview in place. Startup completes an interrupted save.
+esp_err_t movement_store_save_movement(movement_log_t *log, uint32_t through);
 esp_err_t movement_store_undo(movement_log_t *log);
+esp_err_t movement_store_update_time(movement_log_t *log, uint32_t sequence, uint32_t stamp);
+// Delete one entry and keep the surrounding order. A tracked sequence, if supplied, follows its entry.
+esp_err_t movement_store_delete_record(movement_log_t *log, uint32_t sequence, uint32_t *tracked_sequence);
 // Erase all records. Startup resumes an interrupted clear.
 esp_err_t movement_store_clear(movement_log_t *log);
-// Keep the manual timestamps in entry order. Startup resumes an interrupted deletion.
-esp_err_t movement_store_delete_automatic(movement_log_t *log);
+// Remove pending movements and keep saved entries in details. Startup resumes an interrupted clear.
+esp_err_t movement_store_clear_heart(movement_log_t *log, uint32_t *tracked_sequence);
 // Atomically append a validated batch that fits without overwriting existing entries.
 esp_err_t movement_store_import(movement_log_t *log, const uint32_t *stamps, unsigned count);
 esp_err_t movement_store_import_records(movement_log_t *log, const uint32_t *stamps,
-                                        const uint8_t *automatic_bpm, unsigned count);
+                                        const uint16_t *automatic_data, unsigned count);
 // Read the previous experimental journal, in oldest-first order, for migration.
-esp_err_t movement_store_get_legacy_automatic(uint32_t *stamps, uint8_t *bpm, unsigned *count);
+esp_err_t movement_store_get_legacy_automatic(uint32_t *stamps, uint16_t *bpm, unsigned *count);
 esp_err_t movement_store_remove_legacy_automatic(void);

@@ -5,109 +5,326 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>胎动助手</title>
   <style>
+    [hidden] { display: none !important; }
     body {
-      margin: 2rem auto;
+      margin: 1.5rem auto;
       padding: 0 1rem;
-      max-width: 28rem;
+      max-width: 32rem;
       font: 1rem system-ui;
       background: #fff6f1;
       color: #382334;
     }
+    h1 { margin: 0 0 1rem; }
     section { padding: 1rem; margin: 1rem 0; border-radius: 1rem; background: #fffdfa; }
     h2 { font-size: 1.125rem; margin: 0 0 .75rem; }
+    h3 { font-size: 1rem; margin: 0 0 .75rem; }
     a, button {
       display: inline-block;
-      padding: .65rem .9rem;
+      padding: .6rem .8rem;
       border: 0;
       border-radius: .5rem;
       background: #842b48;
       color: white;
       font: inherit;
+      text-decoration: none;
     }
-    button:disabled { opacity: .65; }
-    input { display: block; margin: .8rem 0; max-width: 100%; }
-    #result { min-height: 2.5em; }
+    button.secondary { background: #f3e2e5; color: #61354c; }
+    button:disabled, a[aria-disabled="true"] { opacity: .55; }
+    input { display: block; margin: .6rem 0 .8rem; max-width: 100%; font: inherit; }
+    label[for="file"] { display: block; margin-top: .9rem; }
+    input[type="datetime-local"] { box-sizing: border-box; width: 100%; }
+    p[role="status"] { margin: .7rem 0 0; }
+    p[role="status"]:empty { display: none; }
+    .toolbar, .row, nav { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+    .toolbar h2 { margin: 0 auto 0 0; }
+    #decision { margin-top: .6rem; }
+    .row { justify-content: space-between; padding: .65rem 0; border-bottom: 1px solid #ead9e0; }
+    .when { font-variant-numeric: tabular-nums; }
+    .estimate, nav span { color: #754b60; font-size: .85rem; }
+    nav { justify-content: space-between; margin-top: .8rem; }
+    form { margin: .75rem 0; padding: .75rem; border-radius: .75rem; background: #fff2f4; }
   </style>
 </head>
 <body>
-  <h1>胎动助手</h1>
+  <h1 id="title">胎动助手</h1>
   <p id="clock" role="status">正在连接设备…</p>
-  <p id="backup-hint" hidden>要备份记录，请在设备首页长按中键，选择「导出与导入」。</p>
-  <div id="backup-tools" hidden>
+  <p id="manage-hint" hidden>在设备首页长按中键，选择「数据管理」。</p>
+  <main id="manage" hidden>
     <section>
-      <h2>导出</h2>
-      <a href="/backup" download>下载备份</a>
-    </section>
-    <section>
-      <h2>导入</h2>
+      <h2>导入与导出</h2>
+      <a id="download" href="/backup" download>下载备份</a>
       <label for="file">选择 .tdbak 备份文件</label>
       <input id="file" type="file" accept=".tdbak,application/octet-stream">
-      <button id="upload" type="button">发送到设备</button>
-      <p id="result" role="status"></p>
+      <button id="upload" type="button" class="secondary">预览导入</button>
+      <p id="import-result" role="status"></p>
+      <div id="decision" class="toolbar" hidden>
+        <button id="confirm-import" type="button">确认导入</button>
+        <button id="cancel-import" type="button" class="secondary">取消导入</button>
+      </div>
     </section>
-  </div>
+    <section>
+      <div class="toolbar">
+        <h2>记录明细</h2>
+        <button id="refresh" type="button" class="secondary">刷新</button>
+      </div>
+      <p id="record-result" role="status"></p>
+      <form id="editor" hidden>
+        <h3 id="editor-title"></h3>
+        <p id="editor-record"></p>
+        <div id="edit-time">
+          <label for="local-time">记录时间</label>
+          <input id="local-time" type="datetime-local" min="2020-01-01T00:00:00" max="2099-12-31T23:59:59" step="1">
+        </div>
+        <div class="toolbar">
+          <button id="apply-edit" type="submit"></button>
+          <button id="cancel-edit" type="button" class="secondary">取消</button>
+        </div>
+      </form>
+      <div id="entries"></div>
+      <nav aria-label="记录分页">
+        <button id="previous" type="button" class="secondary">上一页</button>
+        <span id="page"></span>
+        <button id="next" type="button" class="secondary">下一页</button>
+      </nav>
+    </section>
+  </main>
   <script>
-    const clock = document.querySelector('#clock');
-    const backupTools = document.querySelector('#backup-tools');
-    const backupHint = document.querySelector('#backup-hint');
-    const file = document.querySelector('#file');
-    const button = document.querySelector('#upload');
-    const result = document.querySelector('#result');
+    const element = id => document.getElementById(id);
+    const clock = element('clock');
+    const manage = element('manage');
+    const file = element('file');
+    const download = element('download');
+    const upload = element('upload');
+    const decision = element('decision');
+    const importResult = element('import-result');
+    const recordResult = element('record-result');
+    const entries = element('entries');
+    const previous = element('previous');
+    const next = element('next');
+    const editor = element('editor');
+    const time = element('local-time');
+    const postHeaders = { 'X-Passport-Transfer': '1' };
+    const baseDate = Date.UTC(2020, 0, 1);
+    let busy = false;
+    let status = 'idle';
+    let offset = 0;
+    let pageSize = 16;
+    let total = 0;
+    let revision = 0;
+    let selection;
 
-    async function openSession() {
-      let session;
+    async function request(path, options) {
+      let response;
       try {
-        const response = await fetch('/session');
-        if (!response.ok) {
-          clock.textContent = await response.text();
-          return;
-        }
-        session = await response.json();
-        if (session.clock) {
-          clock.textContent = '正在同步本机时间…';
-          const now = new Date();
-          const localMillis = now.getTime() - now.getTimezoneOffset() * 60000 - Date.UTC(2020, 0, 1);
-          const sync = await fetch('/clock', {
-            method: 'POST',
-            body: String(localMillis),
-            headers: { 'X-Passport-Transfer': '1' },
-          });
-          clock.textContent = await sync.text();
-        } else {
-          clock.hidden = true;
-        }
+        response = await fetch(path, options);
       } catch {
-        clock.textContent = '连接中断，请查看设备屏幕，或重新打开网页';
+        throw new Error('连接中断，请检查手机的热点连接');
       }
-      if (session) {
-        backupTools.hidden = !session.backup;
-        backupHint.hidden = session.backup;
+      if (!response.ok) throw new Error(await response.text());
+      return response;
+    }
+
+    function controls() {
+      const pending = status === 'preview';
+      file.disabled = upload.disabled = busy || pending;
+      element('confirm-import').disabled = element('cancel-import').disabled = busy;
+      element('apply-edit').disabled = busy || pending;
+      element('refresh').disabled = busy;
+      previous.disabled = busy || offset === 0;
+      next.disabled = busy || offset + pageSize >= total;
+      for (const button of entries.querySelectorAll('button')) button.disabled = busy || pending;
+      download.setAttribute('aria-disabled', String(busy));
+    }
+
+    async function withControls(result, action) {
+      if (busy) return;
+      busy = true;
+      controls();
+      try {
+        await action();
+      } catch (error) {
+        result.textContent = error.message || '连接中断，请检查手机的热点连接';
+      } finally {
+        busy = false;
+        controls();
       }
     }
 
-    button.onclick = async () => {
+    async function sessionStatus() {
+      for (;;) {
+        const session = await (await request('/session')).json();
+        if (session.status !== 'working') return session;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+
+    function showStatus(session, result) {
+      status = session.status;
+      decision.hidden = status !== 'preview';
+      const messages = {
+        idle: '',
+        preview: `可新增 ${session.count} 条记录，请确认导入`,
+        imported: `已导入 ${session.count} 条记录`,
+        no_changes: '没有需要新增的记录',
+        full: '设备记录空间不足',
+        cancelled: '已取消导入',
+        updated: '已修改记录时间',
+        deleted: '已删除这条记录',
+        failed: '操作失败，请查看设备状态后重试',
+      };
+      result.textContent = messages[status] || '';
+    }
+
+    function timeText(stamp) {
+      return new Date(baseDate + stamp * 1000).toISOString().slice(0, 19);
+    }
+
+    function selectEntry(record, action) {
+      const [sequence, stamp] = record;
+      selection = { sequence, revision, action };
+      const editing = action === 'edit';
+      element('editor-title').textContent = editing ? '修改记录时间' : '删除这条记录？';
+      element('editor-record').textContent = timeText(stamp).replace('T', ' ');
+      element('edit-time').hidden = !editing;
+      time.value = timeText(stamp);
+      element('apply-edit').textContent = editing ? '保存时间' : '确认删除';
+      editor.hidden = false;
+      editor.scrollIntoView({ block: 'nearest' });
+    }
+
+    function recordRow(record) {
+      const [, stamp, bpm, movement] = record;
+      const row = document.createElement('div');
+      row.className = 'row';
+      const info = document.createElement('div');
+      const when = document.createElement('div');
+      when.className = 'when';
+      when.textContent = timeText(stamp).replace('T', ' ');
+      info.append(when);
+      if (bpm) {
+        const estimate = document.createElement('div');
+        estimate.className = 'estimate';
+        estimate.textContent = movement ? `${bpm} BPM · 胎动` : `${bpm} BPM`;
+        info.append(estimate);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'toolbar';
+      for (const [action, label] of [['edit', '改时间'], ['delete', '删除']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.textContent = label;
+        button.setAttribute('aria-label', `${label} ${when.textContent}`);
+        button.onclick = () => selectEntry(record, action);
+        actions.append(button);
+      }
+      row.append(info, actions);
+      return row;
+    }
+
+    async function readPage(start) {
+      return (await request(`/records?offset=${start}`)).json();
+    }
+
+    async function loadRecords() {
+      let data = await readPage(offset);
+      if (offset && offset >= data.total) {
+        offset = Math.floor(Math.max(0, data.total - 1) / data.pageSize) * data.pageSize;
+        data = await readPage(offset);
+      }
+      ({ total, pageSize, revision } = data);
+      entries.replaceChildren(...data.entries.map(recordRow));
+      if (!total) entries.textContent = '暂无记录';
+      element('page').textContent = total ? `${Math.floor(offset / pageSize) + 1} / ${Math.ceil(total / pageSize)} 页 · ${total} 条` : '';
+      editor.hidden = true;
+      selection = undefined;
+    }
+
+    async function runOperation(path, body, result, contentType) {
+      await withControls(result, async () => {
+        result.textContent = '正在处理…';
+        const headers = { ...postHeaders };
+        if (contentType) headers['Content-Type'] = contentType;
+        try {
+          await request(path, { method: 'POST', body, headers });
+        } catch (error) {
+          showStatus(await sessionStatus(), result);
+          throw error;
+        }
+        const session = await sessionStatus();
+        showStatus(session, result);
+        if (['imported', 'updated', 'deleted'].includes(session.status)) await loadRecords();
+      });
+    }
+
+    download.onclick = event => { if (busy) event.preventDefault(); };
+    upload.onclick = () => {
       if (!file.files.length) {
-        result.textContent = '请先选择备份文件';
+        importResult.textContent = '请先选择 .tdbak 备份文件';
         return;
       }
-      button.disabled = true;
-      result.textContent = '正在发送…';
-      try {
-        const response = await fetch('/restore', {
-          method: 'POST',
-          body: file.files[0],
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Passport-Transfer': '1',
-          },
-        });
-        result.textContent = await response.text();
-        button.disabled = response.ok;
-      } catch {
-        result.textContent = '连接中断，请查看设备是否收到备份';
-        button.disabled = false;
-      }
+      return runOperation('/restore', file.files[0], importResult, 'application/octet-stream');
     };
+    element('confirm-import').onclick = () => runOperation('/restore-decision', '1', importResult);
+    element('cancel-import').onclick = () => runOperation('/restore-decision', '0', importResult);
+    element('cancel-edit').onclick = () => { editor.hidden = true; selection = undefined; };
+    editor.onsubmit = event => {
+      event.preventDefault();
+      if (!selection) return;
+      const query = new URLSearchParams(selection);
+      if (selection.action === 'edit') {
+        const stamp = (Date.parse(`${time.value}Z`) - baseDate) / 1000;
+        if (!time.value || !time.reportValidity() || !Number.isInteger(stamp)) {
+          recordResult.textContent = '请选择有效的记录时间';
+          return;
+        }
+        query.set('stamp', stamp);
+      }
+      return runOperation(`/record?${query}`, undefined, recordResult);
+    };
+
+    async function changePage(start) {
+      await withControls(recordResult, async () => {
+        const oldOffset = offset;
+        offset = start;
+        try {
+          await loadRecords();
+        } catch (error) {
+          offset = oldOffset;
+          throw error;
+        }
+      });
+    }
+
+    element('refresh').onclick = () => changePage(offset);
+    previous.onclick = () => changePage(Math.max(0, offset - pageSize));
+    next.onclick = () => changePage(offset + pageSize);
+
+    async function openSession() {
+      try {
+        const session = await sessionStatus();
+        if (session.clock) {
+          clock.textContent = '正在同步本机时间…';
+          const now = new Date();
+          const localMillis = now.getTime() - now.getTimezoneOffset() * 60000 - baseDate;
+          const response = await request('/clock', { method: 'POST', body: String(localMillis), headers: postHeaders });
+          clock.textContent = await response.text();
+        } else {
+          clock.hidden = true;
+        }
+        if (!session.backup) {
+          element('manage-hint').hidden = false;
+          return;
+        }
+        element('title').textContent = document.title = '数据管理';
+        manage.hidden = false;
+        if (session.status === 'preview') showStatus(session, importResult);
+        await changePage(0);
+      } catch (error) {
+        clock.hidden = false;
+        clock.textContent = error.message || '连接中断，请检查手机的热点连接';
+      }
+    }
 
     openSession();
   </script>
