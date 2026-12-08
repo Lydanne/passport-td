@@ -12,6 +12,13 @@
 
 ## Unreleased
 
+## v0.7.0-passport-td - 2026-12-08
+
+- Experimental fetal heart monitoring now starts with a placement guide and shows a 60-minute countdown, live signal waveforms and a trend chart. Suspected movements are marked in the trend. Pause or stop to preview and save them to Entry Details, and set an optional minimum BPM filter in Settings.
+- Entry Details gives each record a number, shows the latest entries first and lets you edit or delete individual records. Today's Analysis shows historical hourly references from the current hour through the end of the day.
+- Data Management lets you view and edit records, download a backup, and preview and confirm imports in the phone's browser. The hotspot stays open for repeated transfers until you exit on the device.
+- Fixed reimporting some backups that combine manual records, estimated heart rates and suspected movement flags.
+
 ## v0.6.0-passport-td - 2026-12-07
 
 - Added Automatic Fetal Heart Monitoring (Experimental) above Settings. A capture saves a stable acoustic BPM estimate with its timestamp and plays the usual recording confirmation tone.
