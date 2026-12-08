@@ -18,31 +18,40 @@ LV_FONT_DECLARE(movement_font_24);
 #define SHEET (s_palette->sheet)
 #define GRID (s_palette->grid)
 #define REFERENCE_LINE (s_palette->reference_line)
+#define HOUR_REFERENCE_LINE (s_palette->hour_reference_line)
 
 typedef struct {
-    uint32_t ink, muted, accent, bar_muted, rose, paper, sheet, grid, reference_line;
+    uint32_t ink, muted, accent, bar_muted, rose, paper, sheet, grid, reference_line, hour_reference_line;
 } movement_palette_t;
 
 static const movement_palette_t pink_palette = {
     .ink = 0x382334, .muted = 0x715664, .accent = 0xA23858, .bar_muted = 0xC9778C,
     .rose = 0xF8E1E4, .paper = 0xFFF6F1, .sheet = 0xFFFDFC, .grid = 0xEBD5D9,
-    .reference_line = 0x2E7458,
+    .reference_line = 0x2E7458, .hour_reference_line = 0x78747C,
 };
 
 static const movement_palette_t dark_palette = {
     .ink = 0xFFF2F7, .muted = 0xC6ABB9, .accent = 0xFF9FBE, .bar_muted = 0xC46F93,
     .rose = 0x422735, .paper = 0x18121A, .sheet = 0x29202B, .grid = 0x513949,
-    .reference_line = 0x8BD7AD,
+    .reference_line = 0x8BD7AD, .hour_reference_line = 0xB2ADB7,
 };
 
 static const movement_palette_t *s_palette = &pink_palette;
 
 static lv_obj_t *s_background;
 static lv_obj_t *s_foreground;
+static lv_obj_t *s_hour_reference_plot;
+static lv_obj_t *s_heart_trend_line;
+static lv_obj_t *s_heart_wave_lines[2];
+enum { HOUR_OUTLINE_POINTS = 6 };
+static lv_point_precise_t s_hour_outline_points[MOVEMENT_HOURS_PER_DAY * HOUR_OUTLINE_POINTS];
+static unsigned s_hour_outline_count;
+static lv_point_precise_t s_heart_trend_points[MOVEMENT_HEART_TREND_POINTS];
+static lv_point_precise_t s_heart_wave_points[2][MOVEMENT_HEART_WAVEFORM_POINTS];
 // A full day can show 24 bars, plus the header, chart guides and cards.
-static lv_obj_t *s_boxes[MOVEMENT_HOURS_PER_DAY + 14];
-// The six-row automatic history uses three labels per row, plus its headings and footer.
-static lv_obj_t *s_labels[26];
+static lv_obj_t *s_boxes[MOVEMENT_HOURS_PER_DAY + 16];
+// The automatic history has four columns, a title, battery, subtitle, page number and footer.
+static lv_obj_t *s_labels[MOVEMENT_HEART_HISTORY_ROWS * 4 + 9];
 static unsigned s_box_count, s_label_count;
 static movement_page_t s_last_page = (movement_page_t)-1;
 static const char back_hint[] = "长按返回";
@@ -180,6 +189,8 @@ static const char *status(const movement_view_t *view)
     case MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED: return "设置保存失败";
     case MOVEMENT_NOTICE_CLEARED: return "记录已清空";
     case MOVEMENT_NOTICE_RECORD_TOO_SOON: return "一分钟内已记录";
+    case MOVEMENT_NOTICE_RECORD_CHANGED: return "时间已更新";
+    case MOVEMENT_NOTICE_RECORD_DELETED: return "已删除此记录";
     case MOVEMENT_NOTICE_NONE: return NULL;
     }
     return NULL;
@@ -267,7 +278,7 @@ static void home_latest(const movement_view_t *view, bool counts_ready)
     const char *notice = status(view);
     if (counts_ready && view->buttons_ready && view->has_latest &&
         (!notice || view->notice == MOVEMENT_NOTICE_SAVED)) {
-        const char *kind = view->latest.automatic_bpm ? "最近自动" : "最近一笔";
+        const char *kind = view->latest.automatic_bpm ? "最近自动" : "最近一次";
         LEFT(28, 158, 66, notice ? ACCENT : MUTED, "%s", notice ? notice : kind);
         movement_date_t latest = movement_date_decode(view->latest.stamp);
         if (view->latest.stamp / MOVEMENT_DAY == view->now / MOVEMENT_DAY) {
@@ -319,7 +330,7 @@ static void draw_home(const movement_view_t *view)
     enum { record_width = 132, record_x = (240 - record_width) / 2, record_y = 245 };
     if (can_record && !view->record_wait_seconds) {
         box(record_x, record_y, record_width, 38, 10, pink_palette.accent);
-        LEFT(record_x + 20, record_y + 9, 53, pink_palette.paper, "记一笔");
+        LEFT(record_x + 20, record_y + 9, 53, pink_palette.paper, "记一次");
         RIGHT(record_x + 76, record_y + 9, 36, pink_palette.rose, "中键");
     } else {
         home_button_frame(record_x, record_y, record_width);
@@ -432,22 +443,57 @@ static void daily_meter(unsigned total, unsigned reference)
     box(x + marker, y - 2, 1, 7, 0, REFERENCE_LINE);
 }
 
-static void draw_day_chart(const movement_day_stats_t *day, bool compact,
-                           unsigned hourly_reference, unsigned daily_reference)
+static void add_hour_outline(int x, int top, int width, int bottom)
+{
+    lv_point_precise_t *points = &s_hour_outline_points[s_hour_outline_count];
+    int right = x + width - 1;
+    points[0] = (lv_point_precise_t){x, top};
+    points[1] = (lv_point_precise_t){right, top};
+    points[2] = (lv_point_precise_t){right, bottom};
+    points[3] = (lv_point_precise_t){x, bottom};
+    points[4] = points[0];
+    // Separate columns while drawing all their outlines in one task.
+    points[5] = (lv_point_precise_t){LV_DRAW_LINE_POINT_NONE, LV_DRAW_LINE_POINT_NONE};
+    s_hour_outline_count += HOUR_OUTLINE_POINTS;
+}
+
+static void draw_hour_outlines(lv_event_t *event)
+{
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.color = lv_color_hex(HOUR_REFERENCE_LINE);
+    line.dash_width = 3;
+    line.dash_gap = 3;
+    line.points = s_hour_outline_points;
+    line.point_cnt = s_hour_outline_count;
+    lv_draw_line(lv_event_get_layer(event), &line);
+}
+
+static void draw_day_chart(const movement_view_t *view,
+                           unsigned hourly_reference, unsigned daily_reference,
+                           unsigned reference_count)
 {
     enum { chart_x = 23, hour_spacing = 8, bar_width = 6, card_top = 83 };
+    bool today = view->page == MOVEMENT_TODAY;
+    const movement_day_stats_t *day = &view->day;
+    const uint16_t *reference = view->hour_reference.mean_tenths;
     int extra = daily_reference ? 20 : 0;
     int chart_top = 134 + extra;
-    int chart_bottom = (compact ? 174 : 202) + extra;
-    unsigned peak = 0;
+    int chart_bottom = today ? 217 : 202 + extra;
+    int plot_height = chart_bottom - chart_top;
+    unsigned peak = 0, reference_peak = 0;
     int peak_hour = 0;
     for (int hour = 0; hour < MOVEMENT_HOURS_PER_DAY; ++hour) {
         if (day->hours[hour] > peak) {
             peak = day->hours[hour];
             peak_hour = hour;
         }
+        if (reference_count && reference[hour] > reference_peak) {
+            reference_peak = reference[hour];
+        }
     }
-    box(16, card_top, 208, chart_bottom + 21 - card_top, 10, SHEET);
+    int card_bottom = chart_bottom + (reference_count ? 40 : 21);
+    box(16, card_top, 208, card_bottom - card_top, 10, SHEET);
     LEFT(26, 86, 93, MUTED, "当日记录");
     label(26, 102, 99, LV_TEXT_ALIGN_LEFT, &movement_font_24, INK, "%u 次", day->total);
     if (peak) {
@@ -459,49 +505,70 @@ static void draw_day_chart(const movement_day_stats_t *day, bool compact,
     }
 
     int chart_width = MOVEMENT_HOURS_PER_DAY * hour_spacing;
-    unsigned scale = peak > hourly_reference ? peak : hourly_reference;
+    unsigned scale_tenths = 10 * (peak > hourly_reference ? peak : hourly_reference);
+    if (reference_peak > scale_tenths) {
+        scale_tenths = reference_peak;
+    }
     box(chart_x, chart_bottom, chart_width, 1, 0, GRID);
     if (hourly_reference) {
         reference_legend("每小时", hourly_reference);
-        int height = count_height(hourly_reference, scale, chart_bottom - chart_top);
+        int height = count_height(hourly_reference * 10, scale_tenths, plot_height);
         box(chart_x, chart_bottom - height, chart_width, 1, 0, REFERENCE_LINE);
+    }
+    if (reference_count) {
+        int hour = view->reference_hour;
+        unsigned mean_tenths = reference[hour];
+        int x = chart_x + hour * hour_spacing;
+        if (reference_count > 1) {
+            box(x + 1, chart_bottom + 1, 4, 2, 1, HOUR_REFERENCE_LINE);
+        }
+        int legend_y = chart_bottom + 19;
+        box(27, legend_y + 9, 3, 1, 0, HOUR_REFERENCE_LINE);
+        box(33, legend_y + 9, 3, 1, 0, HOUR_REFERENCE_LINE);
+        LEFT(42, legend_y, 171, MUTED, "%02d:00 参考 %u.%u 次", hour, mean_tenths / 10, mean_tenths % 10);
     }
     for (int hour = 0; hour < MOVEMENT_HOURS_PER_DAY; ++hour) {
         int x = chart_x + hour * hour_spacing;
+        bool has_reference = reference_count && reference[hour];
         unsigned count = day->hours[hour];
         if (count) {
-            int height = count_height(count, scale, chart_bottom - chart_top);
-            box(x, chart_bottom - height, bar_width, height, 1,
+            int height = count_height(count * 10, scale_tenths, plot_height);
+            // Leave the reference visible at both sides when this hour also has an entry.
+            box(has_reference ? x + 1 : x, chart_bottom - height,
+                has_reference ? bar_width - 2 : bar_width, height, 1,
                 hour == peak_hour ? ACCENT : BAR_MUTED);
+        }
+        if (has_reference) {
+            int height = count_height(reference[hour], scale_tenths, plot_height);
+            add_hour_outline(x, chart_bottom - height, bar_width, chart_bottom - 1);
         }
         if (hour % 6 == 0 || hour == MOVEMENT_HOURS_PER_DAY - 1) {
             label(x - 9, chart_bottom + 4, 24, LV_TEXT_ALIGN_CENTER, &lv_font_montserrat_12,
                   MUTED, "%02d", hour);
         }
     }
-    if (day->total) {
-        first_and_last(day, chart_bottom + (daily_reference ? 20 : 24));
+    if (reference_count) {
+        if (!s_hour_reference_plot) {
+            s_hour_reference_plot = lv_obj_create(s_foreground);
+            plain(s_hour_reference_plot);
+            lv_obj_add_event_cb(s_hour_reference_plot, draw_hour_outlines, LV_EVENT_DRAW_MAIN, NULL);
+        }
+        lv_obj_set_pos(s_hour_reference_plot, chart_x, chart_top);
+        lv_obj_set_size(s_hour_reference_plot, chart_width, plot_height);
+        lv_obj_remove_flag(s_hour_reference_plot, LV_OBJ_FLAG_HIDDEN);
     }
-}
-
-static void draw_hour_reference(const movement_hour_reference_t *reference, int y)
-{
-    box(16, y, 208, 39, 8, ROSE);
-    LEFT(26, y, 94, ACCENT, "下小时参考");
-    RIGHT(120, y, 94, MUTED, "%02u:00-%02u:00", reference->hour, reference->hour + 1);
-    if (reference->recorded_days < MOVEMENT_REFERENCE_MIN_DAYS) {
-        LEFT(26, y + 19, 188, MUTED, "同段记录不足 %u/%u 天",
-             reference->recorded_days, (unsigned)MOVEMENT_REFERENCE_MIN_DAYS);
-    } else {
-        LEFT(26, y + 19, 117, INK, "日均 %u.%u 次",
-             reference->mean_tenths / 10, reference->mean_tenths % 10);
-        RIGHT(140, y + 19, 74, MUTED, "样本 %u 天", reference->recorded_days);
+    if (day->total) {
+        first_and_last(day, today ? 260 : chart_bottom + (daily_reference ? 20 : 24));
     }
 }
 
 static void draw_distribution(const movement_view_t *view)
 {
     bool today = view->page == MOVEMENT_TODAY;
+    s_hour_outline_count = 0;
+    if (s_hour_reference_plot) {
+        lv_obj_add_flag(s_hour_reference_plot, LV_OBJ_FLAG_HIDDEN);
+    }
     heading(today ? "今日分析" : "时段分布", view->battery);
     if (view->selected_day < 0) {
         const char *message = today ? "请先校时" : "暂无记录";
@@ -510,32 +577,30 @@ static void draw_distribution(const movement_view_t *view)
         return;
     }
     date_line(view->selected_day);
-    bool show_reference = today && view->store_ready && view->hour_reference.hour < MOVEMENT_HOURS_PER_DAY;
+    unsigned reference_count = today && view->store_ready ? view->hour_reference.count : 0;
     unsigned hourly_reference = view->store_ready ? view->settings.hourly_reference : 0;
     unsigned daily_reference = view->store_ready ? view->settings.daily_reference : 0;
-    if (view->day.total || hourly_reference || daily_reference) {
-        draw_day_chart(&view->day, show_reference, hourly_reference, daily_reference);
+    if (view->day.total || hourly_reference || daily_reference || reference_count) {
+        draw_day_chart(view, hourly_reference, daily_reference, reference_count);
     } else {
         box(16, 83, 208, 112, 10, SHEET);
         const char *empty = view->day.record_count ? "当天暂无胎动" : "当天暂无记录";
         CENTER(24, 127, 192, MUTED, "%s", view->store_ready ? empty : "存储异常，请重启");
     }
-    bool extended = show_reference && daily_reference;
-    if (show_reference) {
-        draw_hour_reference(&view->hour_reference, extended ? 254 : 239);
-    }
     const char *hint = NULL;
     if (!today) {
         hint = view->day.record_count ? "上旧下新 中键明细" : "上旧下新";
+    } else if (reference_count > 1) {
+        hint = view->day.record_count ? "上下选时 中键明细" : "上下选时";
     } else if (view->day.record_count) {
         hint = "中键明细";
     }
-    bottom_hint(extended ? 296 : 280, hint, hint ? INK : MUTED);
+    bottom_hint(today ? 299 : 280, hint, hint ? INK : MUTED);
 }
 
 static void draw_backup(const movement_view_t *view)
 {
-    heading(view->phone_clock ? "手机校时" : "记录备份", view->battery);
+    heading(view->phone_clock ? "手机校时" : "数据管理", view->battery);
     switch (view->backup) {
     case MOVEMENT_BACKUP_ONLINE: {
         box(16, 79, 208, 99, 10, ROSE);
@@ -544,7 +609,9 @@ static void draw_backup(const movement_view_t *view)
         LEFT(27, 141, 186, MUTED, "连接无需密码");
         LEFT(18, 189, 204, MUTED, "网页未弹出时打开");
         LEFT(18, 212, 204, INK, "http://" MOVEMENT_TRANSFER_HOST);
-        if (view->backup_seconds) {
+        if (!view->phone_clock) {
+            LEFT(18, 239, 204, MUTED, "用手机网页管理记录");
+        } else if (view->backup_seconds) {
             LEFT(18, 239, 204, MUTED, "热点剩余 %u 秒", view->backup_seconds);
         } else {
             LEFT(18, 239, 204, MUTED, "正在结束传输");
@@ -552,35 +619,14 @@ static void draw_backup(const movement_view_t *view)
         footer(view->phone_clock ? "中键手动校时" : NULL);
         return;
     }
-    case MOVEMENT_BACKUP_CONFIRM:
-        box(16, 89, 208, 93, 10, ROSE);
-        CENTER(18, 106, 204, INK, "可导入 %u 笔", view->backup_count);
-        CENTER(18, 139, 204, MUTED, "保留已有记录");
-        action("中键确认导入", true, true);
-        return;
-    case MOVEMENT_BACKUP_SAVED:
-        CENTER(18, 108, 204, ACCENT, "已导入 %u 笔", view->backup_count);
-        break;
     case MOVEMENT_BACKUP_CLOSING:
         CENTER(18, 108, 204, MUTED, "正在关闭热点");
         return;
-    case MOVEMENT_BACKUP_SAVING:
-        CENTER(18, 108, 204, MUTED, "正在保存记录");
-        return;
-    case MOVEMENT_BACKUP_SENT:
-        CENTER(18, 108, 204, ACCENT, "备份已发送");
-        break;
-    case MOVEMENT_BACKUP_NO_CHANGES:
-        CENTER(18, 108, 204, MUTED, "没有新的记录");
-        break;
-    case MOVEMENT_BACKUP_FULL:
-        CENTER(18, 108, 204, ACCENT, "空间不足，未导入");
-        break;
     case MOVEMENT_BACKUP_TIMEOUT:
         CENTER(18, 108, 204, MUTED, "热点已超时关闭");
         break;
     case MOVEMENT_BACKUP_FAILED:
-        CENTER(18, 108, 204, ACCENT, view->phone_clock ? "校时失败" : "备份操作失败");
+        CENTER(18, 108, 204, ACCENT, view->phone_clock ? "校时失败" : "热点启动失败");
         break;
     case MOVEMENT_BACKUP_CANCELLED:
         break;
@@ -591,12 +637,20 @@ static void draw_backup(const movement_view_t *view)
 static void draw_times(const movement_view_t *view)
 {
     heading("记录明细", view->battery);
+    const char *message = NULL;
+    if (!view->store_ready || view->notice == MOVEMENT_NOTICE_RECORD_CHANGED ||
+        view->notice == MOVEMENT_NOTICE_RECORD_DELETED || view->notice == MOVEMENT_NOTICE_NO_RECORD) {
+        message = status(view);
+    }
     if (view->selected_day >= 0) {
         date_line(view->selected_day);
     }
     if (!view->history_count) {
-        const char *message = view->selected_day < 0 ? "请先校时" : "当天暂无记录";
-        LEFT(18, 106, 204, MUTED, "%s", view->store_ready ? message : "存储异常，请重启");
+        const char *empty = view->selected_day < 0 ? "请先校时" : "当天暂无记录";
+        LEFT(18, 106, 204, MUTED, "%s", view->store_ready ? empty : message);
+        if (view->store_ready && message) {
+            CENTER(18, 246, 204, ACCENT, "%s", message);
+        }
         footer(NULL);
         return;
     }
@@ -605,26 +659,59 @@ static void draw_times(const movement_view_t *view)
         unsigned ordinal = view->day.record_count - view->history_offset - i;
         movement_record_t record = view->history[i];
         movement_date_t date = movement_date_decode(record.stamp);
-        box(16, y, 208, 25, 5, i % 2 == 0 ? SHEET : ROSE);
-        LEFT(22, y + 2, 46, INK, "#%u", ordinal);
+        bool selected = view->history_offset + i == view->history_selected;
+        uint32_t row_color = selected ? INK : (i % 2 == 0 ? SHEET : ROSE);
+        uint32_t text_color = selected ? SHEET : INK;
+        box(16, y, 208, 25, 5, row_color);
+        LEFT(22, y + 2, 46, text_color, "#%u", ordinal);
         if (record.automatic_bpm) {
-            CENTER(84, y + 2, 72, ACCENT, "%u BPM", (unsigned)record.automatic_bpm);
+            CENTER(84, y + 2, 72, selected ? SHEET : ACCENT, "%u BPM", (unsigned)record.automatic_bpm);
         }
-        RIGHT(157, y + 2, 63, INK, "%02d:%02d:%02d", date.hour, date.minute, date.second);
+        RIGHT(157, y + 2, 63, text_color, "%02d:%02d:%02d", date.hour, date.minute, date.second);
     }
-    CENTER(18, 246, 204, MUTED, "第 %u / %u 页",
-           view->history_offset / MOVEMENT_HISTORY_ROWS + 1,
-           (view->day.record_count + MOVEMENT_HISTORY_ROWS - 1) / MOVEMENT_HISTORY_ROWS);
-    footer("上下键翻页");
+    if (message) {
+        CENTER(18, 246, 204, ACCENT, "%s", message);
+    } else {
+        CENTER(18, 246, 204, MUTED, "第 %u / %u 页",
+               view->history_offset / MOVEMENT_HISTORY_ROWS + 1,
+               (view->day.record_count + MOVEMENT_HISTORY_ROWS - 1) / MOVEMENT_HISTORY_ROWS);
+    }
+    footer(view->store_ready ? "上下选择 中键编辑" : "上下选择");
+}
+
+static void draw_record_options(const movement_view_t *view)
+{
+    bool deleting = view->page == MOVEMENT_RECORD_DELETE;
+    heading(deleting ? "删除记录" : "编辑记录", view->battery);
+    movement_record_t record = view->selected_record;
+    movement_date_t date = movement_date_decode(record.stamp);
+    box(16, 70, 208, 94, 10, ROSE);
+    LEFT(28, 77, 64, ACCENT, "#%u", view->record_number);
+    if (record.automatic_bpm) {
+        RIGHT(128, 77, 84, ACCENT, "%u BPM", (unsigned)record.automatic_bpm);
+    }
+    CENTER(18, 106, 204, INK, "%04d-%02d-%02d", date.year, date.month, date.day);
+    CENTER(18, 132, 204, INK, "%02d:%02d:%02d", date.hour, date.minute, date.second);
+
+    if (view->record_saving) {
+        CENTER(18, 202, 204, ACCENT, "正在删除");
+        return;
+    }
+    bool lower = deleting ? view->clear == MOVEMENT_CLEAR_ACCEPT : view->record_delete_selected;
+    box(16, 179, 208, 34, 8, lower ? SHEET : INK);
+    CENTER(18, 186, 204, lower ? INK : SHEET, "%s", deleting ? "取消" : "修改时间");
+    box(16, 221, 208, 34, 8, lower ? INK : SHEET);
+    CENTER(18, 228, 204, lower ? SHEET : ACCENT, "%s", deleting ? "确认删除" : "删除记录");
+    footer("上下选择 中键确认");
 }
 
 static void draw_menu(const movement_view_t *view)
 {
     static const char *const options[MOVEMENT_MENU_ITEM_COUNT] = {
-        [MOVEMENT_MENU_UNDO] = "撤销最近一笔",
+        [MOVEMENT_MENU_UNDO] = "撤销最近一次",
         [MOVEMENT_MENU_CLOCK] = "校准设备时间",
-        [MOVEMENT_MENU_BACKUP] = "导出与导入",
-        [MOVEMENT_MENU_HEART_CHECK] = "自动胎心监测（实验）",
+        [MOVEMENT_MENU_BACKUP] = "数据管理",
+        [MOVEMENT_MENU_HEART_CHECK] = "胎心监测（实验）",
         [MOVEMENT_MENU_SETTINGS] = "设置",
     };
     heading("记录选项", view->battery);
@@ -641,13 +728,28 @@ static void draw_menu(const movement_view_t *view)
     footer("上下选择 中键进入");
 }
 
+static void draw_heart_guide(const movement_view_t *view)
+{
+    heading("胎心监测", view->battery);
+    LEFT(18, 62, 204, ACCENT, "实验功能 仅供研究");
+    box(16, 94, 208, 110, 9, SHEET);
+    CENTER(24, 107, 192, MUTED, "在安静环境下");
+    CENTER(24, 130, 192, INK, "将设备的麦克风一侧");
+    label(24, 156, 192, LV_TEXT_ALIGN_CENTER, &movement_font_24, INK, "贴紧腹部");
+    action("按 OK 进入", true, false);
+    bottom_hint(298, NULL, MUTED);
+}
+
 static const char *heart_status(const movement_view_t *view)
 {
-    if (view->heart == MOVEMENT_HEART_DELETE_FAILED) {
-        return "删除失败";
+    if (view->heart == MOVEMENT_HEART_MOVEMENT_SAVE_FAILED) {
+        return "保存失败";
     }
-    if (view->heart == MOVEMENT_HEART_DELETED) {
-        return "已删除自动记录";
+    if (view->heart == MOVEMENT_HEART_CLEAR_FAILED) {
+        return "清空失败";
+    }
+    if (view->heart == MOVEMENT_HEART_CLEARED) {
+        return "已清空监测记录";
     }
     if (!view->store_ready) {
         return "存储异常";
@@ -655,15 +757,20 @@ static const char *heart_status(const movement_view_t *view)
     if (!view->clock_ready) {
         return "待校时";
     }
+    if (view->heart_paused) {
+        return "已暂停";
+    }
     switch (view->heart) {
-    case MOVEMENT_HEART_LISTENING: return "采样中";
+    case MOVEMENT_HEART_LISTENING: return "监测中";
     case MOVEMENT_HEART_SAVED: return "已保存估计";
-    case MOVEMENT_HEART_UNSTABLE: return "无稳定信号";
     case MOVEMENT_HEART_MIC_ERROR: return "麦克风异常";
     case MOVEMENT_HEART_STOPPED: return "已停止";
+    case MOVEMENT_HEART_FINISHED: return "监测已结束";
     case MOVEMENT_HEART_READY: return "待采样";
-    case MOVEMENT_HEART_DELETED:
-    case MOVEMENT_HEART_DELETE_FAILED: break;
+    case MOVEMENT_HEART_CLEARED:
+    case MOVEMENT_HEART_CLEAR_FAILED:
+    case MOVEMENT_HEART_MOVEMENT_SAVED:
+    case MOVEMENT_HEART_MOVEMENT_SAVE_FAILED: break;
     }
     return "";
 }
@@ -671,69 +778,127 @@ static const char *heart_status(const movement_view_t *view)
 static void draw_heart_check(const movement_view_t *view)
 {
     const movement_heart_diagnostics_t *meter = &view->heart_diagnostics;
-    bool sampling = view->heart == MOVEMENT_HEART_LISTENING;
+    bool monitoring = movement_heart_running(view);
+    bool saved = view->heart == MOVEMENT_HEART_SAVED && view->heart_total;
+    unsigned bpm = view->heart_capturing ? meter->stable_bpm : 0;
+    if (saved) {
+        bpm = view->heart_saved_bpm;
+    }
     heading("胎心监测", view->battery);
-    LEFT(18, 62, 204, ACCENT, "实验功能  仅供研究");
-
-    box(16, 88, 208, 34, 9, ROSE);
-    if (view->heart == MOVEMENT_HEART_SAVED && view->heart_total) {
-        LEFT(26, 95, 120, ACCENT, "已记录第%u次", view->heart_total);
-        RIGHT(139, 95, 74, INK, "%u BPM", view->heart_saved_bpm);
+    LEFT(18, 62, 117, MUTED, "胎心估计");
+    if (bpm) {
+        RIGHT(136, 62, 86, ACCENT, "%u BPM", bpm);
     } else {
-        LEFT(26, 95, 116, ACCENT, "%s", heart_status(view));
-        if (sampling || meter->seconds) {
-            RIGHT(139, 95, 74, INK, "%u/%u 秒", (unsigned)meter->seconds,
-                  (unsigned)MOVEMENT_HEART_CAPTURE_SECONDS);
+        RIGHT(136, 62, 86, MUTED, "-- BPM");
+    }
+
+    box(16, 85, 208, 31, 9, ROSE);
+    if (view->heart == MOVEMENT_HEART_MOVEMENT_SAVED) {
+        LEFT(26, 90, 117, ACCENT, "已保存 %u 次", view->heart_movement_saved);
+    } else if (saved) {
+        LEFT(26, 90, 117, ACCENT, "已记录第%u次", view->heart_total);
+    } else {
+        LEFT(26, 90, 117, ACCENT, "%s", heart_status(view));
+    }
+    unsigned remaining = view->heart_seconds_left;
+    if (!remaining && view->heart == MOVEMENT_HEART_READY) {
+        remaining = MOVEMENT_HEART_SESSION_MINUTES * 60;
+    }
+    label(144, 85, 70, LV_TEXT_ALIGN_RIGHT, &movement_font_24, INK,
+          "%02u:%02u", remaining / 60, remaining % 60);
+
+    if (monitoring) {
+        box(16, 120, 208, 60, 9, SHEET);
+        if (meter->seconds) {
+            LEFT(26, 120, 104, meter->clipped_samples ? ACCENT : INK, "峰值 %u", (unsigned)meter->input_peak);
+            LEFT(132, 120, 86, INK, "频带 %u", (unsigned)meter->band_mean);
+        } else {
+            LEFT(26, 120, 104, MUTED, "峰值 --");
+            LEFT(132, 120, 86, MUTED, "频带 --");
+        }
+        if (meter->candidate_bpm) {
+            LEFT(26, 140, 104, INK, "候选 %u BPM", (unsigned)meter->candidate_bpm);
+        } else {
+            LEFT(26, 140, 104, MUTED, "候选 --");
+        }
+        unsigned required = meter->stable_bpm && meter->agreeing_windows == MOVEMENT_HEART_REQUIRED_CLEAR_WINDOWS
+            ? MOVEMENT_HEART_REQUIRED_CLEAR_WINDOWS : MOVEMENT_HEART_REQUIRED_WINDOWS;
+        LEFT(132, 140, 86, INK, "稳定 %u/%u", (unsigned)meter->agreeing_windows, required);
+        LEFT(26, 160, 104, meter->clipped_samples ? ACCENT : MUTED, "削波 %u", (unsigned)meter->clipped_samples);
+        if (meter->inferred_beats) {
+            LEFT(132, 160, 86, INK, "补拍 %u", (unsigned)meter->inferred_beats);
+        } else {
+            LEFT(132, 160, 86, INK, "双音 %u/%u", (unsigned)meter->paired_windows,
+                 (unsigned)MOVEMENT_HEART_REQUIRED_PAIRS);
         }
     }
 
-    box(16, 130, 208, 84, 9, SHEET);
-    LEFT(26, 132, 98, MUTED, "PCM 峰值");
-    LEFT(140, 132, 74, MUTED, "频带均值");
-    if (meter->seconds) {
-        LEFT(26, 152, 98, meter->clipped_samples ? ACCENT : INK, "%u", (unsigned)meter->input_peak);
-        LEFT(140, 152, 74, INK, "%u", (unsigned)meter->band_mean);
-    } else {
-        LEFT(26, 152, 98, MUTED, "--");
-        LEFT(140, 152, 74, MUTED, "--");
-    }
-    if (meter->candidate_bpm) {
-        LEFT(26, 172, 102, INK, "候选 %u BPM", (unsigned)meter->candidate_bpm);
-    } else {
-        LEFT(26, 172, 101, MUTED, "候选 --");
-    }
-    LEFT(140, 172, 74, INK, "稳定 %u/%u", (unsigned)meter->agreeing_windows,
-         (unsigned)MOVEMENT_HEART_REQUIRED_WINDOWS);
-    LEFT(26, 192, 98, meter->clipped_samples ? ACCENT : MUTED, "削波 %u", (unsigned)meter->clipped_samples);
-    LEFT(140, 192, 74, INK, "双音 %u/%u", (unsigned)meter->paired_windows,
-         (unsigned)MOVEMENT_HEART_REQUIRED_PAIRS);
-
-    const char *start = sampling ? "停止采样" : (view->clock_ready ? "开始采样" : "校准设备时间");
-    const char *const names[] = {[MOVEMENT_HEART_START] = start, [MOVEMENT_HEART_SHOW_HISTORY] = "自动记录",
-                                 [MOVEMENT_HEART_REMOVE_ALL] = "删除全部自动记录"};
+    const char *start = monitoring ? "暂停监测" : (view->heart_paused ? "继续监测" :
+                        (view->clock_ready ? "开始监测" : "校准设备时间"));
+    const char *const names[] = {[MOVEMENT_HEART_START] = start, [MOVEMENT_HEART_STOP] = "停止监测",
+                                 [MOVEMENT_HEART_SHOW_TREND] = "胎心趋势",
+                                 [MOVEMENT_HEART_SHOW_WAVEFORM] = "信号波形",
+                                 [MOVEMENT_HEART_CLEAR_RECORDS] = "清空记录",
+                                 [MOVEMENT_HEART_SAVE_MOVEMENT] = "保存自动胎动"};
+    int y = monitoring ? 183 : 132;
     for (int i = 0; i < MOVEMENT_HEART_ACTION_COUNT; ++i) {
-        int y = 218 + 26 * i;
-        bool enabled = (i == MOVEMENT_HEART_START && sampling) ||
-                       (!sampling && (view->store_ready || i == MOVEMENT_HEART_SHOW_HISTORY));
-        bool selected = i == (int)view->heart_selected;
-        box(16, y, 208, 24, 7, selected && enabled ? INK : SHEET);
-        uint32_t color = enabled ? (selected ? SHEET : INK) : MUTED;
-        LEFT(26, y + 2, 187, color, "%s", names[i]);
-        if (i == MOVEMENT_HEART_SHOW_HISTORY) {
-            RIGHT(150, y + 2, 64, color, "%u 笔", view->heart_total);
+        if (!movement_heart_action_visible(view, i)) {
+            continue;
         }
+        bool enabled = view->store_ready || i == MOVEMENT_HEART_STOP ||
+                       (i == MOVEMENT_HEART_START && monitoring) ||
+                       i == MOVEMENT_HEART_SHOW_TREND || i == MOVEMENT_HEART_SHOW_WAVEFORM;
+        if (i == MOVEMENT_HEART_SAVE_MOVEMENT && !view->heart_pending) {
+            enabled = false;
+        }
+        bool selected = i == (int)view->heart_selected;
+        box(16, y, 208, 22, 7, selected && enabled ? INK : SHEET);
+        uint32_t color = enabled ? (selected ? SHEET : INK) : MUTED;
+        LEFT(26, y + 1, 187, color, "%s", names[i]);
+        if (i == MOVEMENT_HEART_SHOW_TREND) {
+            RIGHT(112, y + 1, 102, color, "%u 次", view->heart_total);
+        } else if (i == MOVEMENT_HEART_SHOW_WAVEFORM) {
+            RIGHT(112, y + 1, 102, color, "%u 次", meter->analyzed_windows);
+        } else if (i == MOVEMENT_HEART_SAVE_MOVEMENT) {
+            RIGHT(112, y + 1, 102, color, "%u 次", view->heart_pending);
+        }
+        y += monitoring ? 23 : 25;
     }
-    bottom_hint(298, sampling ? "中键停止" : "上下选择 中键执行", INK);
+    bottom_hint(298, "上下选择 中键执行", INK);
+}
+
+static void heart_history_footer(const movement_view_t *view, unsigned rows)
+{
+    bool pages = view->heart_total > rows;
+    bool preview = view->page == MOVEMENT_HEART_REVIEW;
+    bool trend = view->page == MOVEMENT_HEART_TREND;
+    if (pages) {
+        CENTER(18, 246, 204, MUTED, preview || trend ? "第 %u / %u 页 上下翻页" : "第 %u / %u 页",
+               view->heart_offset / rows + 1, (view->heart_total + rows - 1) / rows);
+    }
+    if (preview) {
+        if (view->heart_saving) {
+            CENTER(18, 275, 204, ACCENT, "保存中");
+        } else {
+            footer("中键确认保存");
+        }
+    } else if (trend) {
+        footer("中键胎心记录");
+    } else {
+        footer(pages ? "上下键翻页" : NULL);
+    }
 }
 
 static void draw_heart_history(const movement_view_t *view)
 {
-    heading("自动记录", view->battery);
-    LEFT(18, 63, 154, MUTED, "共 %u 笔", view->heart_total);
+    bool preview = view->page == MOVEMENT_HEART_REVIEW;
+    heading(preview ? "胎动预览" : "胎心记录", view->battery);
+    LEFT(18, 62, 204, MUTED, preview ? "待保存 %u 次" : "实验估计  共 %u 次", view->heart_total);
     if (view->heart_count) {
-        LEFT(22, 83, 44, MUTED, "次数");
-        LEFT(68, 83, 109, MUTED, "记录时间");
-        RIGHT(177, 83, 38, MUTED, "BPM");
+        LEFT(20, 83, 36, MUTED, "次数");
+        LEFT(57, 83, 93, MUTED, "记录时间");
+        RIGHT(150, 83, 35, MUTED, "BPM");
+        RIGHT(188, 83, 32, MUTED, "胎动");
     }
     for (unsigned i = 0; i < view->heart_count; ++i) {
         movement_record_t record = view->heart_history[i];
@@ -741,22 +906,144 @@ static void draw_heart_history(const movement_view_t *view)
         unsigned ordinal = view->heart_total - view->heart_offset - i;
         int y = 105 + 23 * (int)i;
         box(16, y, 208, 22, 5, i % 2 ? ROSE : SHEET);
-        LEFT(22, y + 1, 44, INK, "%u", ordinal);
-        label(68, y + 4, 109, LV_TEXT_ALIGN_LEFT, &lv_font_montserrat_12, INK,
-              "%04d-%02d-%02d  %02d:%02d:%02d", time.year, time.month, time.day,
+        label(20, y + 4, 36, LV_TEXT_ALIGN_LEFT, &lv_font_montserrat_12, INK, "#%u", ordinal);
+        label(57, y + 4, 99, LV_TEXT_ALIGN_LEFT, &lv_font_montserrat_12, INK,
+              "%02d-%02d-%02d %02d:%02d:%02d", time.year % 100, time.month, time.day,
               time.hour, time.minute, time.second);
-        RIGHT(177, y + 1, 38, ACCENT, "%u", (unsigned)record.automatic_bpm);
+        RIGHT(156, y + 1, 29, ACCENT, "%u", (unsigned)record.automatic_bpm);
+        if (record.suspected_movement) {
+            box(186, y + 1, 36, 20, 5, ACCENT);
+            CENTER(188, y + 1, 32, SHEET, "疑似");
+        }
     }
     if (!view->heart_count) {
-        CENTER(18, 148, 204, MUTED, "暂无自动记录");
+        CENTER(18, 148, 204, MUTED, "%s", preview ? "暂无待保存胎动" : "暂无胎心记录");
     }
-    bool pages = view->heart_total > MOVEMENT_HEART_HISTORY_ROWS;
-    if (pages) {
-        CENTER(18, 246, 204, MUTED, "第 %u / %u 页",
-               view->heart_offset / MOVEMENT_HEART_HISTORY_ROWS + 1,
-               (view->heart_total + MOVEMENT_HEART_HISTORY_ROWS - 1) / MOVEMENT_HEART_HISTORY_ROWS);
+    heart_history_footer(view, MOVEMENT_HEART_HISTORY_ROWS);
+}
+
+static void draw_heart_trend(const movement_view_t *view)
+{
+    enum { left = 56, right = 207, top = 105, bottom = 202 };
+    heading("胎心趋势", view->battery);
+    LEFT(18, 62, 109, ACCENT, "估计 BPM");
+    box(127, 69, 8, 8, 4, INK);
+    LEFT(141, 62, 81, MUTED, "疑似胎动");
+    unsigned count = view->heart_count;
+    if (!count) {
+        if (s_heart_trend_line) {
+            lv_obj_add_flag(s_heart_trend_line, LV_OBJ_FLAG_HIDDEN);
+        }
+        CENTER(18, 148, 204, MUTED, "暂无胎心记录");
+        footer("中键胎心记录");
+        return;
     }
-    footer(pages ? "上下键翻页" : NULL);
+
+    unsigned minimum = MOVEMENT_HEART_MAX_BPM, maximum = MOVEMENT_HEART_MIN_BPM;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned bpm = view->heart_history[i].automatic_bpm;
+        minimum = bpm < minimum ? bpm : minimum;
+        maximum = bpm > maximum ? bpm : maximum;
+    }
+    // Round outward to keep both the highest and lowest sample inside the plot.
+    unsigned low = (minimum - 1) / 10 * 10;
+    unsigned high = (maximum + 10) / 10 * 10;
+    int middle = top + (bottom - top + 1) / 2;
+    box(16, 87, 208, 151, 9, SHEET);
+    box(left, top, right - left + 1, 1, 0, GRID);
+    box(left, middle, right - left + 1, 1, 0, GRID);
+    box(left, bottom, right - left + 1, 1, 0, GRID);
+    RIGHT(19, top - 10, 31, MUTED, "%u", high);
+    RIGHT(19, middle - 10, 31, MUTED, "%u", (high + low) / 2);
+    RIGHT(19, bottom - 10, 31, MUTED, "%u", low);
+    if (!s_heart_trend_line) {
+        s_heart_trend_line = lv_line_create(s_background);
+        plain(s_heart_trend_line);
+        lv_obj_set_size(s_heart_trend_line, 240, 231);
+        lv_obj_set_style_line_width(s_heart_trend_line, 2, 0);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        const movement_record_t *entry = &view->heart_history[count - 1 - i];
+        int x = count == 1 ? (left + right) / 2 : left + (right - left) * i / (count - 1);
+        int y = bottom - (bottom - top) * (entry->automatic_bpm - low) / (high - low);
+        s_heart_trend_points[i] = (lv_point_precise_t){x, y};
+        int radius = entry->suspected_movement ? 4 : 2;
+        box(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1, radius + 1,
+            entry->suspected_movement ? INK : ACCENT);
+    }
+    if (count > 1) {
+        lv_obj_set_style_line_color(s_heart_trend_line, lv_color_hex(ACCENT), 0);
+        lv_line_set_points(s_heart_trend_line, s_heart_trend_points, count);
+        lv_obj_remove_flag(s_heart_trend_line, LV_OBJ_FLAG_HIDDEN);
+        LEFT(left - 7, 212, 68, MUTED, "#%u", view->heart_total - view->heart_offset - count + 1);
+        RIGHT(right - 62, 212, 68, MUTED, "#%u", view->heart_total - view->heart_offset);
+    } else {
+        lv_obj_add_flag(s_heart_trend_line, LV_OBJ_FLAG_HIDDEN);
+        CENTER(90, 212, 82, MUTED, "#%u", view->heart_total - view->heart_offset);
+    }
+    heart_history_footer(view, MOVEMENT_HEART_TREND_POINTS);
+}
+
+static void draw_wave_band(const movement_heart_waveform_t *waveform, bool low_band, int y)
+{
+    enum { left = 26, right = 214, plot_height = 50, point_count = MOVEMENT_HEART_WAVEFORM_POINTS };
+    unsigned count = waveform->count;
+    unsigned peak = 0;
+    lv_point_precise_t *points = s_heart_wave_points[low_band];
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned level = low_band ? waveform->points[i].low_band : waveform->points[i].heart_band;
+        points[i].y = level;
+        peak = level > peak ? level : peak;
+    }
+
+    int bottom = y + 82;
+    box(16, y, 208, 93, 9, SHEET);
+    LEFT(left, y + 4, 104, INK, "%s", low_band ? "低频波动" : "心音强度");
+    RIGHT(132, y + 4, 82, MUTED, "峰值 %u", peak);
+    box(left, bottom - plot_height / 2, right - left + 1, 1, 0, GRID);
+    box(left, bottom, right - left + 1, 1, 0, GRID);
+
+    lv_obj_t **line = &s_heart_wave_lines[low_band];
+    if (!*line) {
+        *line = lv_line_create(s_background);
+        plain(*line);
+        lv_obj_set_size(*line, 240, 277);
+        lv_obj_set_style_line_width(*line, 1, 0);
+    }
+    unsigned scale = peak > 32 ? peak : 32;
+    for (unsigned i = 0; i < count; ++i) {
+        points[i].x = left + (right - left) * (point_count - count + i) / (point_count - 1);
+        points[i].y = bottom - plot_height * (unsigned)points[i].y / scale;
+    }
+    lv_obj_set_style_line_color(*line, lv_color_hex(low_band ? REFERENCE_LINE : ACCENT), 0);
+    lv_line_set_points(*line, points, count);
+    lv_obj_remove_flag(*line, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void draw_heart_waveform(const movement_view_t *view)
+{
+    heading("信号波形", view->battery);
+    LEFT(18, 62, 90, ACCENT, "最近 %u 秒", MOVEMENT_HEART_WAVEFORM_SECONDS);
+    if (view->heart_capturing && view->heart_diagnostics.stable_bpm) {
+        RIGHT(112, 62, 110, INK, "%u BPM", (unsigned)view->heart_diagnostics.stable_bpm);
+    } else {
+        RIGHT(112, 62, 110, MUTED, "%s", heart_status(view));
+    }
+    if (!view->heart_waveform.count) {
+        for (unsigned band = 0; band < 2; ++band) {
+            if (s_heart_wave_lines[band]) {
+                lv_obj_add_flag(s_heart_wave_lines[band], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        CENTER(18, 142, 204, MUTED, "暂无采样");
+    } else {
+        draw_wave_band(&view->heart_waveform, false, 85);
+        draw_wave_band(&view->heart_waveform, true, 181);
+        LEFT(26, 274, 57, MUTED, "-%u 秒", MOVEMENT_HEART_WAVEFORM_SECONDS);
+        CENTER(84, 274, 72, MUTED, "-%u 秒", MOVEMENT_HEART_WAVEFORM_SECONDS / 2);
+        RIGHT(158, 274, 56, MUTED, "0 秒");
+    }
+    bottom_hint(298, NULL, INK);
 }
 
 static void editable_value_row(int y, int height, const char *name, const char *value, bool selected, bool editing)
@@ -779,15 +1066,19 @@ static void draw_settings(const movement_view_t *view)
         [MOVEMENT_SETTING_RECORD_GUARD] = "防误记录",
         [MOVEMENT_SETTING_HOURLY_REFERENCE] = "每小时参考",
         [MOVEMENT_SETTING_DAILY_REFERENCE] = "每日参考",
+        [MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM] = "胎动最低 BPM",
     };
-    enum { row_top = 68, row_step = 25, row_height = 23 };
+    enum { row_top = 68, row_step = 22, row_height = 21 };
     const movement_settings_editor_t *editor = &view->setting_editor;
     char volume[5], brightness[5];
     char hourly[sizeof("65535 次")], daily[sizeof("65535 次")];
+    char heart_movement_min_bpm[sizeof("255")];
     snprintf(volume, sizeof(volume), "%u%%", (unsigned)view->settings.volume);
     snprintf(brightness, sizeof(brightness), "%u%%", (unsigned)view->settings.brightness);
     snprintf(hourly, sizeof(hourly), "%u 次", (unsigned)view->settings.hourly_reference);
     snprintf(daily, sizeof(daily), "%u 次", (unsigned)view->settings.daily_reference);
+    snprintf(heart_movement_min_bpm, sizeof(heart_movement_min_bpm), "%u",
+             (unsigned)view->settings.heart_movement_min_bpm);
     const char *values[] = {
         [MOVEMENT_SETTING_THEME] = view->settings.theme == MOVEMENT_THEME_DARK ? "暗黑" : "粉亮",
         [MOVEMENT_SETTING_VOLUME] = view->settings.volume ? volume : "静音",
@@ -795,6 +1086,8 @@ static void draw_settings(const movement_view_t *view)
         [MOVEMENT_SETTING_RECORD_GUARD] = view->settings.record_guard_disabled ? "关闭" : "1 分钟",
         [MOVEMENT_SETTING_HOURLY_REFERENCE] = view->settings.hourly_reference ? hourly : "关闭",
         [MOVEMENT_SETTING_DAILY_REFERENCE] = view->settings.daily_reference ? daily : "关闭",
+        [MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM] =
+            view->settings.heart_movement_min_bpm ? heart_movement_min_bpm : "关闭",
     };
     heading("设置", view->battery);
     for (unsigned field = 0; field < sizeof(names) / sizeof(names[0]); ++field) {
@@ -816,7 +1109,9 @@ static void draw_settings(const movement_view_t *view)
     if (!view->store_ready) {
         hint = "清空未完成，请重启";
     } else if (editor->editing &&
-               (editor->field == MOVEMENT_SETTING_HOURLY_REFERENCE || editor->field == MOVEMENT_SETTING_DAILY_REFERENCE)) {
+               (editor->field == MOVEMENT_SETTING_HOURLY_REFERENCE ||
+                editor->field == MOVEMENT_SETTING_DAILY_REFERENCE ||
+                editor->field == MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM)) {
         hint = "上下±1 长按±10 中键确认";
     } else if (ready_to_clear) {
         hint = view->notice == MOVEMENT_NOTICE_CLEARED || view->notice == MOVEMENT_NOTICE_NO_RECORD
@@ -829,53 +1124,63 @@ static void draw_settings(const movement_view_t *view)
 
 static void draw_clear_records(const movement_view_t *view)
 {
-    bool automatic = view->page == MOVEMENT_HEART_DELETE;
-    heading(automatic ? "删除自动" : "清空记录", view->battery);
+    bool heart = view->page == MOVEMENT_HEART_CLEAR;
+    heading("清空记录", view->battery);
     box(16, 88, 208, 84, 10, ROSE);
     if (view->clear == MOVEMENT_CLEAR_RUNNING) {
-        if (automatic) {
-            CENTER(18, 111, 204, ACCENT, "正在删除自动记录");
+        if (heart) {
+            CENTER(18, 111, 204, ACCENT, "正在清空监测数据");
         } else {
-            CENTER(18, 111, 204, ACCENT, "正在清空 %u 笔记录", view->clear_count);
+            CENTER(18, 111, 204, ACCENT, "正在清空 %u 次记录", view->clear_count);
         }
         return;
     }
 
-    if (automatic) {
-        CENTER(18, 101, 204, INK, "删除全部自动记录？");
-        CENTER(18, 135, 204, ACCENT, "保留 %u 笔手动记录", view->heart_manual_count);
+    if (heart) {
+        CENTER(18, 101, 204, INK, "清空胎心监测数据？");
+        CENTER(18, 135, 204, ACCENT, "保留记录明细");
     } else {
-        CENTER(18, 101, 204, INK, "清空全部 %u 笔记录？", view->clear_count);
+        CENTER(18, 101, 204, INK, "清空全部 %u 次记录？", view->clear_count);
         CENTER(18, 135, 204, ACCENT, "删除后无法撤销");
     }
     bool cancel_selected = view->clear == MOVEMENT_CLEAR_CANCEL;
     box(16, 185, 208, 34, 8, cancel_selected ? INK : SHEET);
     CENTER(18, 192, 204, cancel_selected ? SHEET : INK, "取消");
     box(16, 226, 208, 34, 8, cancel_selected ? SHEET : ROSE);
-    CENTER(18, 233, 204, cancel_selected ? MUTED : ACCENT, "%s", automatic ? "确认删除" : "确认清空");
+    CENTER(18, 233, 204, cancel_selected ? MUTED : ACCENT, "确认清空");
     footer("上下选择 中键确认");
 }
 
 static void draw_clock(const movement_view_t *view)
 {
-    enum { row_top = 86, row_step = 30, row_height = 26 };
-    static const char *const fields[] = {"年", "月", "日", "小时", "分钟"};
+    enum { row_height = 26 };
+    static const char *const fields[] = {"年", "月", "日", "小时", "分钟", "秒"};
     const movement_clock_editor_t *editor = &view->clock_editor;
     const movement_date_t *date = &editor->date;
-    int values[] = {date->year, date->month, date->day, date->hour, date->minute};
-    heading("校准时间", view->battery);
-    LEFT(18, 58, 204, MUTED, "请对照当前本地时间");
-    for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+    int values[] = {date->year, date->month, date->day, date->hour, date->minute, date->second};
+    int field_count = editor->show_seconds ? MOVEMENT_CONFIRM_TIME : MOVEMENT_SECONDS;
+    int row_top = editor->show_seconds ? 65 : 86;
+    int row_step = editor->show_seconds ? 28 : 30;
+    heading(editor->show_seconds ? "修改时间" : "校准时间", view->battery);
+    if (view->record_saving) {
+        CENTER(18, 142, 204, ACCENT, "保存中");
+        return;
+    }
+    if (!editor->show_seconds) {
+        LEFT(18, 58, 204, MUTED, "请对照当前本地时间");
+    }
+    for (int i = 0; i < field_count; ++i) {
         char value[12];
         snprintf(value, sizeof(value), "%02d", values[i]);
-        bool selected = (unsigned)editor->field == i;
-        editable_value_row(row_top + row_step * (int)i, row_height, fields[i], value,
+        bool selected = (int)editor->field == i;
+        editable_value_row(row_top + row_step * i, row_height, fields[i], value,
                            selected, selected && editor->editing);
     }
-    int save_y = row_top + row_step * MOVEMENT_CONFIRM_TIME;
+    int save_y = row_top + row_step * field_count;
     bool ready_to_save = editor->field == MOVEMENT_CONFIRM_TIME;
     box(16, save_y, 208, row_height, 8, ready_to_save ? INK : SHEET);
-    CENTER(18, save_y + 3, 204, ready_to_save ? SHEET : MUTED, "保存时间");
+    CENTER(18, save_y + 3, 204, ready_to_save ? SHEET : MUTED, "%s",
+           editor->show_seconds ? "保存修改" : "保存时间");
 
     const char *hint = "上下选择 中键进入";
     if (editor->editing) {
@@ -889,13 +1194,13 @@ static void draw_clock(const movement_view_t *view)
 static void draw_undo(const movement_view_t *view)
 {
     heading("撤销记录", view->battery);
-    movement_date_t date = movement_date_decode(view->latest.stamp);
+    movement_date_t date = movement_date_decode(view->selected_record.stamp);
     box(16, 93, 208, 120, 12, ROSE);
     CENTER(18, 104, 204, ACCENT, "删除最近记录？");
     CENTER(18, 137, 204, INK, "%04d-%02d-%02d", date.year, date.month, date.day);
     CENTER(18, 162, 204, INK, "%02d:%02d:%02d", date.hour, date.minute, date.second);
-    if (view->latest.automatic_bpm) {
-        CENTER(18, 186, 204, ACCENT, "自动估计 %u BPM", (unsigned)view->latest.automatic_bpm);
+    if (view->selected_record.automatic_bpm) {
+        CENTER(18, 186, 204, ACCENT, "自动估计 %u BPM", (unsigned)view->selected_record.automatic_bpm);
     } else {
         CENTER(18, 186, 204, MUTED, "手动记录");
     }
@@ -914,6 +1219,9 @@ void movement_ui_draw(const movement_view_t *view)
         lv_obj_clean(s_foreground);
         memset(s_boxes, 0, sizeof(s_boxes));
         memset(s_labels, 0, sizeof(s_labels));
+        s_hour_reference_plot = NULL;
+        s_heart_trend_line = NULL;
+        memset(s_heart_wave_lines, 0, sizeof(s_heart_wave_lines));
         s_last_page = view->page;
     }
     s_box_count = s_label_count = 0;
@@ -923,15 +1231,22 @@ void movement_ui_draw(const movement_view_t *view)
     case MOVEMENT_HOURS_VIEW:
     case MOVEMENT_TODAY: draw_distribution(view); break;
     case MOVEMENT_TIMES: draw_times(view); break;
+    case MOVEMENT_RECORD_ACTIONS:
+    case MOVEMENT_RECORD_DELETE: draw_record_options(view); break;
     case MOVEMENT_MENU: draw_menu(view); break;
     case MOVEMENT_SETTINGS: draw_settings(view); break;
     case MOVEMENT_CLEAR_RECORDS:
-    case MOVEMENT_HEART_DELETE: draw_clear_records(view); break;
-    case MOVEMENT_CLOCK: draw_clock(view); break;
+    case MOVEMENT_HEART_CLEAR: draw_clear_records(view); break;
+    case MOVEMENT_CLOCK:
+    case MOVEMENT_RECORD_TIME: draw_clock(view); break;
     case MOVEMENT_UNDO: draw_undo(view); break;
     case MOVEMENT_BACKUP: draw_backup(view); break;
+    case MOVEMENT_HEART_GUIDE: draw_heart_guide(view); break;
     case MOVEMENT_HEART_CHECK: draw_heart_check(view); break;
-    case MOVEMENT_HEART_HISTORY: draw_heart_history(view); break;
+    case MOVEMENT_HEART_HISTORY:
+    case MOVEMENT_HEART_REVIEW: draw_heart_history(view); break;
+    case MOVEMENT_HEART_TREND: draw_heart_trend(view); break;
+    case MOVEMENT_HEART_WAVEFORM: draw_heart_waveform(view); break;
     }
     for (unsigned i = s_box_count; i < sizeof(s_boxes) / sizeof(*s_boxes) && s_boxes[i]; ++i) {
         lv_obj_add_flag(s_boxes[i], LV_OBJ_FLAG_HIDDEN);

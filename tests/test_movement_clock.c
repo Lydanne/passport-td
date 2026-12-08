@@ -94,11 +94,32 @@ static void test_manual_clock_editor(void)
     assert(movement_date_encode(editor.date, &stamp));
 }
 
+static void test_entry_editor_seconds(void)
+{
+    movement_clock_editor_t editor = {
+        .date = {2026, 12, 8, 23, 59, 58},
+        .field = MOVEMENT_MINUTES,
+        .show_seconds = true,
+    };
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_SECONDS && !movement_clock_confirm(&editor));
+    movement_clock_arrow(&editor, true, true);
+    assert(editor.date.minute == 59 && editor.date.second == 3);
+    movement_clock_cancel_field(&editor);
+    assert(editor.date.second == 58);
+    assert(!movement_clock_confirm(&editor));
+    movement_clock_arrow(&editor, true, false);
+    assert(!movement_clock_confirm(&editor) && editor.date.second == 59);
+    movement_clock_arrow(&editor, false, false);
+    assert(editor.field == MOVEMENT_CONFIRM_TIME && movement_clock_confirm(&editor));
+}
+
 int main(void)
 {
     test_confirm_after_midnight();
     test_input_and_date_bounds();
     test_manual_clock_editor();
+    test_entry_editor_seconds();
     puts("Movement phone clock synchronization and manual editing: PASS");
     return 0;
 }

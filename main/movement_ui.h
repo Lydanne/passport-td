@@ -9,8 +9,9 @@
 typedef enum {
     MOVEMENT_HOME, MOVEMENT_TODAY, MOVEMENT_WEEK, MOVEMENT_HOURS_VIEW,
     MOVEMENT_TIMES, MOVEMENT_MENU, MOVEMENT_SETTINGS, MOVEMENT_CLEAR_RECORDS,
-    MOVEMENT_CLOCK, MOVEMENT_UNDO, MOVEMENT_BACKUP, MOVEMENT_HEART_CHECK,
-    MOVEMENT_HEART_HISTORY, MOVEMENT_HEART_DELETE,
+    MOVEMENT_CLOCK, MOVEMENT_UNDO, MOVEMENT_BACKUP, MOVEMENT_HEART_GUIDE, MOVEMENT_HEART_CHECK,
+    MOVEMENT_HEART_HISTORY, MOVEMENT_HEART_TREND, MOVEMENT_HEART_WAVEFORM, MOVEMENT_HEART_CLEAR, MOVEMENT_HEART_REVIEW,
+    MOVEMENT_RECORD_ACTIONS, MOVEMENT_RECORD_TIME, MOVEMENT_RECORD_DELETE,
 } movement_page_t;
 
 typedef enum {
@@ -22,13 +23,14 @@ enum { MOVEMENT_MENU_ITEM_COUNT = MOVEMENT_MENU_SETTINGS + 1 };
 
 typedef enum {
     MOVEMENT_HEART_READY, MOVEMENT_HEART_LISTENING, MOVEMENT_HEART_SAVED,
-    MOVEMENT_HEART_UNSTABLE, MOVEMENT_HEART_MIC_ERROR, MOVEMENT_HEART_STOPPED,
-    MOVEMENT_HEART_DELETED, MOVEMENT_HEART_DELETE_FAILED,
+    MOVEMENT_HEART_MIC_ERROR, MOVEMENT_HEART_STOPPED, MOVEMENT_HEART_FINISHED,
+    MOVEMENT_HEART_CLEARED, MOVEMENT_HEART_CLEAR_FAILED,
+    MOVEMENT_HEART_MOVEMENT_SAVED, MOVEMENT_HEART_MOVEMENT_SAVE_FAILED,
 } movement_heart_view_t;
 
 typedef enum {
-    MOVEMENT_HEART_START, MOVEMENT_HEART_SHOW_HISTORY, MOVEMENT_HEART_REMOVE_ALL,
-    MOVEMENT_HEART_ACTION_COUNT,
+    MOVEMENT_HEART_START, MOVEMENT_HEART_STOP, MOVEMENT_HEART_SHOW_TREND,
+    MOVEMENT_HEART_SHOW_WAVEFORM, MOVEMENT_HEART_CLEAR_RECORDS, MOVEMENT_HEART_SAVE_MOVEMENT, MOVEMENT_HEART_ACTION_COUNT,
 } movement_heart_action_t;
 
 typedef enum {
@@ -36,9 +38,7 @@ typedef enum {
 } movement_clear_view_t;
 
 typedef enum {
-    MOVEMENT_BACKUP_ONLINE, MOVEMENT_BACKUP_CLOSING, MOVEMENT_BACKUP_CONFIRM,
-    MOVEMENT_BACKUP_SAVING, MOVEMENT_BACKUP_SENT, MOVEMENT_BACKUP_SAVED,
-    MOVEMENT_BACKUP_NO_CHANGES, MOVEMENT_BACKUP_FULL, MOVEMENT_BACKUP_TIMEOUT,
+    MOVEMENT_BACKUP_ONLINE, MOVEMENT_BACKUP_CLOSING, MOVEMENT_BACKUP_TIMEOUT,
     MOVEMENT_BACKUP_FAILED, MOVEMENT_BACKUP_CANCELLED,
 } movement_backup_view_t;
 
@@ -47,6 +47,7 @@ typedef enum {
     MOVEMENT_NOTICE_CLOCK_SET, MOVEMENT_NOTICE_NO_RECORD, MOVEMENT_NOTICE_INPUT_LOST,
     MOVEMENT_NOTICE_SETTINGS_SAVED, MOVEMENT_NOTICE_SETTINGS_SAVE_FAILED,
     MOVEMENT_NOTICE_CLEARED, MOVEMENT_NOTICE_RECORD_TOO_SOON,
+    MOVEMENT_NOTICE_RECORD_CHANGED, MOVEMENT_NOTICE_RECORD_DELETED,
 } movement_notice_t;
 
 typedef struct {
@@ -58,8 +59,11 @@ typedef struct {
     movement_record_t latest;
     unsigned record_wait_seconds;
     int selected_day, week_end;
-    unsigned history_offset, history_count;
+    unsigned history_offset, history_count, history_selected;
     movement_record_t history[MOVEMENT_HISTORY_ROWS];
+    movement_record_t selected_record;
+    unsigned record_number;
+    bool record_delete_selected, record_saving;
     movement_menu_item_t menu_item;
     movement_settings_t settings;
     movement_settings_editor_t setting_editor;
@@ -70,17 +74,38 @@ typedef struct {
     movement_week_stats_t week;
     movement_day_stats_t day;
     movement_hour_reference_t hour_reference;
+    int reference_hour;
     movement_backup_view_t backup;
     movement_heart_view_t heart;
     movement_heart_action_t heart_selected;
     movement_heart_diagnostics_t heart_diagnostics;
-    unsigned heart_saved_bpm, heart_manual_count;
-    movement_record_t heart_history[MOVEMENT_HEART_HISTORY_ROWS];
-    unsigned heart_offset, heart_count, heart_total;
+    movement_heart_waveform_t heart_waveform;
+    unsigned heart_saved_bpm, heart_seconds_left;
+    movement_record_t heart_history[MOVEMENT_HEART_TREND_POINTS];
+    unsigned heart_offset, heart_count, heart_total, heart_pending, heart_movement_saved;
+    bool heart_capturing, heart_paused, heart_saving;
     bool phone_clock;
     char backup_ssid[MOVEMENT_TRANSFER_SSID_SIZE];
-    unsigned backup_seconds, backup_count;
+    unsigned backup_seconds;
 } movement_view_t;
+
+static inline bool movement_heart_running(const movement_view_t *view)
+{
+    return view->heart_seconds_left && !view->heart_paused;
+}
+
+static inline bool movement_heart_action_visible(const movement_view_t *view, movement_heart_action_t action)
+{
+    if (action == MOVEMENT_HEART_STOP) {
+        return view->heart_seconds_left != 0;
+    }
+    if (action == MOVEMENT_HEART_SAVE_MOVEMENT) {
+        return !movement_heart_running(view) && (view->heart_paused || view->heart_pending ||
+            view->heart == MOVEMENT_HEART_STOPPED || view->heart == MOVEMENT_HEART_FINISHED ||
+            view->heart == MOVEMENT_HEART_MOVEMENT_SAVED || view->heart == MOVEMENT_HEART_MOVEMENT_SAVE_FAILED);
+    }
+    return true;
+}
 
 // The caller owns the BSP LVGL lock for initialization and each frame.
 void movement_ui_init(void);

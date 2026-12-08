@@ -1,4 +1,5 @@
 #include "movement_settings.h"
+#include "movement_heart.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -9,11 +10,12 @@ static void test_selection(void)
     movement_settings_t settings = MOVEMENT_SETTINGS_DEFAULT;
     const movement_setting_field_t down[] = {
         MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_BRIGHTNESS, MOVEMENT_SETTING_RECORD_GUARD,
-        MOVEMENT_SETTING_HOURLY_REFERENCE, MOVEMENT_SETTING_DAILY_REFERENCE,
+        MOVEMENT_SETTING_HOURLY_REFERENCE, MOVEMENT_SETTING_DAILY_REFERENCE, MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM,
         MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_THEME,
     };
     const movement_setting_field_t up[] = {
-        MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_DAILY_REFERENCE,
+        MOVEMENT_SETTING_CLEAR, MOVEMENT_SETTING_SAVE, MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM,
+        MOVEMENT_SETTING_DAILY_REFERENCE,
         MOVEMENT_SETTING_HOURLY_REFERENCE, MOVEMENT_SETTING_RECORD_GUARD,
         MOVEMENT_SETTING_BRIGHTNESS, MOVEMENT_SETTING_VOLUME, MOVEMENT_SETTING_THEME,
     };
@@ -27,7 +29,7 @@ static void test_selection(void)
     }
     assert(settings.theme == MOVEMENT_THEME_PINK && settings.volume == 70 && settings.brightness == 65);
     assert(!settings.record_guard_disabled);
-    assert(!settings.hourly_reference && !settings.daily_reference);
+    assert(!settings.hourly_reference && !settings.daily_reference && !settings.heart_movement_min_bpm);
 }
 
 static void test_confirm_and_cancel(void)
@@ -125,12 +127,39 @@ static void test_references(void)
     assert(settings.hourly_reference == 11);
 }
 
+static void test_heart_movement_threshold(void)
+{
+    movement_settings_t settings = MOVEMENT_SETTINGS_DEFAULT;
+    movement_settings_editor_t editor = {.field = MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM};
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY && editor.editing);
+    movement_settings_arrow(&editor, &settings, false, false);
+    assert(!settings.heart_movement_min_bpm);
+    movement_settings_arrow(&editor, &settings, true, false);
+    assert(settings.heart_movement_min_bpm == MOVEMENT_HEART_MIN_BPM);
+    movement_settings_arrow(&editor, &settings, true, true);
+    assert(settings.heart_movement_min_bpm == MOVEMENT_HEART_MIN_BPM + 10);
+    movement_settings_cancel_field(&editor, &settings);
+    assert(!editor.editing && !settings.heart_movement_min_bpm);
+
+    settings.heart_movement_min_bpm = MOVEMENT_HEART_MAX_BPM - 1;
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY && editor.editing);
+    movement_settings_arrow(&editor, &settings, true, true);
+    assert(settings.heart_movement_min_bpm == MOVEMENT_HEART_MAX_BPM);
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY && !editor.editing);
+
+    settings.heart_movement_min_bpm = MOVEMENT_HEART_MIN_BPM;
+    assert(movement_settings_confirm(&editor, &settings) == MOVEMENT_SETTINGS_STAY && editor.editing);
+    movement_settings_arrow(&editor, &settings, false, false);
+    assert(!settings.heart_movement_min_bpm);
+}
+
 int main(void)
 {
     test_selection();
     test_confirm_and_cancel();
     test_values_and_actions();
     test_references();
-    puts("Movement settings navigation, edits, protection and count references: PASS");
+    test_heart_movement_threshold();
+    puts("Movement settings navigation, edits, references and movement BPM threshold: PASS");
     return 0;
 }

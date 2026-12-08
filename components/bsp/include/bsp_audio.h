@@ -42,5 +42,8 @@ esp_err_t bsp_audio_wake(void);
 esp_err_t bsp_audio_write(const void *pcm, size_t bytes);
 esp_err_t bsp_audio_read(void *pcm, size_t bytes);
 
+// 返回本次开机以来 RX 队列溢出次数。连续录音可据此识别音频断点。
+uint32_t bsp_audio_rx_overruns(void);
+
 // 输出音量 0..100(%)。
 void bsp_audio_set_volume(uint8_t percent);

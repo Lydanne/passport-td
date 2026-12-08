@@ -1,5 +1,7 @@
 #include "movement_settings.h"
 
+#include "movement_heart.h"
+
 enum { SETTING_COUNT = MOVEMENT_SETTING_CLEAR + 1 };
 
 static int adjust_value(int current, int minimum, int maximum, int delta)
@@ -20,7 +22,7 @@ void movement_settings_arrow(movement_settings_editor_t *editor, movement_settin
     }
 
     int direction = up ? 1 : -1;
-    int reference_step = held ? 10 : 1;
+    int numeric_step = held ? 10 : 1;
     switch (editor->field) {
     case MOVEMENT_SETTING_THEME:
         settings->theme = settings->theme == MOVEMENT_THEME_DARK ? MOVEMENT_THEME_PINK : MOVEMENT_THEME_DARK;
@@ -36,12 +38,19 @@ void movement_settings_arrow(movement_settings_editor_t *editor, movement_settin
         break;
     case MOVEMENT_SETTING_HOURLY_REFERENCE:
         settings->hourly_reference = adjust_value(settings->hourly_reference, 0, MOVEMENT_REFERENCE_MAX,
-                                                  direction * reference_step);
+                                                  direction * numeric_step);
         break;
     case MOVEMENT_SETTING_DAILY_REFERENCE:
         settings->daily_reference = adjust_value(settings->daily_reference, 0, MOVEMENT_REFERENCE_MAX,
-                                                 direction * reference_step);
+                                                 direction * numeric_step);
         break;
+    case MOVEMENT_SETTING_HEART_MOVEMENT_MIN_BPM: {
+        const int off = MOVEMENT_HEART_MIN_BPM - 1;
+        int current = settings->heart_movement_min_bpm ? settings->heart_movement_min_bpm : off;
+        int next = adjust_value(current, off, MOVEMENT_HEART_MAX_BPM, direction * numeric_step);
+        settings->heart_movement_min_bpm = next == off ? 0 : next;
+        break;
+    }
     case MOVEMENT_SETTING_SAVE:
     case MOVEMENT_SETTING_CLEAR:
         break;

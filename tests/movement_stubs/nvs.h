@@ -8,6 +8,7 @@
 #define ESP_ERR_NVS_NOT_FOUND 0x1102
 #define NVS_READWRITE 1
 #define NVS_TYPE_U8 1
+#define NVS_TYPE_U32 4
 #define NVS_TYPE_U64 8
 
 typedef uint32_t nvs_handle_t;
