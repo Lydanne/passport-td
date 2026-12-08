@@ -602,15 +602,15 @@ static void draw_times(const movement_view_t *view)
     }
     for (unsigned i = 0; i < view->history_count; ++i) {
         int y = 83 + 27 * i;
+        unsigned ordinal = view->day.record_count - view->history_offset - i;
         movement_record_t record = view->history[i];
         movement_date_t date = movement_date_decode(record.stamp);
         box(16, y, 208, 25, 5, i % 2 == 0 ? SHEET : ROSE);
-        LEFT(26, y + 2, 36, record.automatic_bpm ? ACCENT : MUTED,
-             "%s", record.automatic_bpm ? "自动" : "手动");
-        LEFT(70, y + 2, 74, INK, "%02d:%02d:%02d", date.hour, date.minute, date.second);
+        LEFT(22, y + 2, 46, INK, "#%u", ordinal);
         if (record.automatic_bpm) {
-            RIGHT(146, y + 2, 68, ACCENT, "%u BPM", (unsigned)record.automatic_bpm);
+            CENTER(84, y + 2, 72, ACCENT, "%u BPM", (unsigned)record.automatic_bpm);
         }
+        RIGHT(157, y + 2, 63, INK, "%02d:%02d:%02d", date.hour, date.minute, date.second);
     }
     CENTER(18, 246, 204, MUTED, "第 %u / %u 页",
            view->history_offset / MOVEMENT_HISTORY_ROWS + 1,
