@@ -12,6 +12,14 @@
 
 ## Unreleased
 
+## v0.8.0-passport-td - 2026-12-08
+
+- The monitoring timer starts after the microphone warms up. The device saves a heart record once it has captured 60 seconds of audio and the device timer has also reached the minute. Pauses and interruptions discard unfinished minutes.
+- Heart Settings offers 1–5 analyses per second, with a default of 2, and an adjustable minimum for reliable beat coverage, with a default of 10 seconds. Heart records show Measured, Inferred, Estimated, Movement, or Invalid. Invalid minutes leave a gap in the trend.
+- Improved estimates from quiet heart sounds and reduced false paired sounds caused by repeated echoes. Suspected movements are assigned to the minute in which they began and appear in Entry Details after you review and save them.
+- The waveform refreshes every two seconds and supports holding OK to return. Heart Settings and the exit confirmation can clear monitoring data while keeping Entry Details. Capture continues while you review the clear confirmation.
+- Heart monitoring protects existing entries when storage fills up. Backups preserve heart record status. Data Management binds import confirmation to the backup preview you opened.
+
 ## v0.7.0-passport-td - 2026-12-08
 
 - Experimental fetal heart monitoring now starts with a placement guide and shows a 60-minute countdown, live signal waveforms and a trend chart. Suspected movements are marked in the trend. Pause or stop to preview and save them to Entry Details, and set an optional minimum BPM filter in Settings.
